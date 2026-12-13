@@ -124,3 +124,24 @@ footer {
         padding: 18px;
     }
 }
+/* --- DAY 2 CSS --- */
+select {
+    width: 100%;
+    padding: 11px;
+    margin-top: 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    font-size: 14px;
+    background: white;
+}
+
+.incident button {
+    background: #2563eb;
+    color: white;
+    width: 100%;
+}
+
+.incident p {
+    margin-top: 8px;
+    line-height: 1.5;
+}

@@ -100,20 +100,14 @@ form.addEventListener("submit", async (event) => {
     }
 });
 
-
-// Display saved reports
+// Display saved reports (Day 2 Updated)
 async function loadIncidents() {
-
     try {
-
         const response = await fetch("/api/incidents");
-
         if (!response.ok) {
             throw new Error("Could not load reports.");
         }
-
         const incidents = await response.json();
-
         incidentList.innerHTML = "";
 
         if (incidents.length === 0) {
@@ -122,7 +116,6 @@ async function loadIncidents() {
         }
 
         incidents.forEach((incident) => {
-
             const card = document.createElement("div");
             card.className = "incident";
 
@@ -138,16 +131,57 @@ async function loadIncidents() {
             const status = document.createElement("p");
             status.textContent = "Status: " + incident.status;
 
-            card.append(heading, name, description, status);
+            // Dropdown menu banayein
+            const select = document.createElement("select");
+            [
+                "Pending Verification",
+                "Verified",
+                "Response Assigned",
+                "Resolved"
+            ].forEach((statusOption) => {
+                const option = document.createElement("option");
+                option.value = statusOption;
+                option.textContent = statusOption;
+                select.appendChild(option);
+            });
+            select.value = incident.status;
 
+            // Update Button banayein
+            const updateButton = document.createElement("button");
+            updateButton.textContent = "Update Status";
+            updateButton.addEventListener("click", async () => {
+                try {
+                    const updateResponse = await fetch(
+                        `/api/incidents/${incident.id}/status`,
+                        {
+                            method: "PATCH",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ status: select.value })
+                        }
+                    );
+                    const result = await updateResponse.json();
+                    if (!updateResponse.ok) {
+                        throw new Error(result.error);
+                    }
+                    alert("Status updated successfully!");
+                    loadIncidents();
+                } catch (error) {
+                    alert(error.message);
+                }
+            });
+
+            card.append(
+                heading,
+                name,
+                description,
+                status,
+                select,
+                updateButton
+            );
             incidentList.appendChild(card);
-
         });
-
     } catch (error) {
-
         incidentList.textContent = error.message;
-
     }
 }
 
