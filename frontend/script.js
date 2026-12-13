@@ -191,3 +191,88 @@ document.getElementById("refreshBtn").addEventListener(
 );
 
 loadIncidents();
+// --- DAY 3: CRASH SIMULATION & FALSE-ALARM CANCELLATION ---
+let countdownTimer = null;
+
+document.getElementById("simulateBtn").addEventListener("click", async () => {
+    const acceleration = parseFloat(document.getElementById("accelInput").value);
+    const rotation = parseFloat(document.getElementById("rotInput").value);
+    const speed_change = parseFloat(document.getElementById("speedInput").value);
+
+    try {
+        const response = await fetch("/api/simulate-crash", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ acceleration, rotation, speed_change })
+        });
+        const result = await response.json();
+
+        if (!response.ok) {
+            alert(result.error);
+            return;
+        }
+
+        if (result.alert) {
+            triggerCrashCountdown(result.reason);
+        } else {
+            alert("✅ Safe: " + result.reason);
+        }
+    } catch (error) {
+        alert("Simulation error: " + error.message);
+    }
+});
+
+function triggerCrashCountdown(reason) {
+    const alertBox = document.getElementById("alertBox");
+    const alertReason = document.getElementById("alertReason");
+    const countdownSpan = document.getElementById("countdown");
+
+    alertReason.textContent = reason;
+    alertBox.style.display = "block";
+
+    let secondsLeft = 10;
+    countdownSpan.textContent = secondsLeft;
+
+    clearInterval(countdownTimer);
+    countdownTimer = setInterval(async () => {
+        secondsLeft--;
+        countdownSpan.textContent = secondsLeft;
+
+        if (secondsLeft <= 0) {
+            clearInterval(countdownTimer);
+            alertBox.style.display = "none";
+            await sendAutomaticSOS(reason);
+        }
+    }, 1000);
+}
+
+// False Alarm Cancel Button
+document.getElementById("cancelAlertBtn").addEventListener("click", () => {
+    clearInterval(countdownTimer);
+    document.getElementById("alertBox").style.display = "none";
+    alert("False alarm cancelled! No SOS was sent.");
+});
+
+// Automatic SOS Report bhejne ka function
+async function sendAutomaticSOS(reason) {
+    try {
+        const response = await fetch("/api/incidents", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                user_name: "Auto-Sensor System",
+                description: "AUTOMATIC CRASH ALERT: " + reason,
+                latitude: currentLatitude,
+                longitude: currentLongitude
+            })
+        });
+        const result = await response.json();
+        if (response.ok) {
+            alert("🚨 Time up! Automatic SOS Report #" + result.incident_id + " sent to dashboard!");
+            loadIncidents();
+        }
+    } catch (error) {
+        alert("Failed to send auto-SOS: " + error.message);
+    }
+}
+

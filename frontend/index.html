@@ -27,6 +27,32 @@
 
             <p id="locationStatus">Location not captured yet.</p>
         </section>
+                
+                <!-- DAY 3: CRASH DETECTION SIMULATOR -->
+        <section class="simulator-card">
+            <h2>🚨 Crash Detection Simulator</h2>
+            <p>Test sensor readings to simulate a vehicle collision.</p>
+            
+            <label for="accelInput">Acceleration (m/s²) [Crash >= 15]</label>
+            <input type="number" id="accelInput" value="18" step="any">
+
+            <label for="rotInput">Rotation / Tilt (deg/s) [Crash >= 100]</label>
+            <input type="number" id="rotInput" value="120" step="any">
+
+            <label for="speedInput">Sudden Speed Drop (km/h) [Crash >= 20]</label>
+            <input type="number" id="speedInput" value="35" step="any">
+
+            <button type="button" id="simulateBtn" class="sim-btn">Simulate Sensor Reading</button>
+
+            <!-- False Alarm Cancellation Box (Shuru mein chhupa rahega) -->
+            <div id="alertBox" class="alert-box" style="display: none;">
+                <h3>⚠️ POTENTIAL CRASH DETECTED!</h3>
+                <p id="alertReason"></p>
+                <p class="countdown-text">Sending automatic SOS in <span id="countdown">10</span> seconds...</p>
+                <button type="button" id="cancelAlertBtn" class="cancel-btn">I AM SAFE (CANCEL ALARM)</button>
+            </div>
+        </section>
+
 
         <section class="report-card">
             <h2>Emergency Incident Report</h2>

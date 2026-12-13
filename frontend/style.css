@@ -145,3 +145,47 @@ select {
     margin-top: 8px;
     line-height: 1.5;
 }
+/* --- DAY 3 CSS --- */
+.simulator-card {
+    background: white;
+    padding: 25px;
+    margin-bottom: 22px;
+    border-radius: 12px;
+    box-shadow: 0 3px 12px rgba(0,0,0,0.07);
+    border-left: 6px solid #f59e0b;
+}
+
+.sim-btn {
+    background: #f59e0b;
+    color: #1e293b;
+    width: 100%;
+    font-size: 15px;
+}
+
+.alert-box {
+    margin-top: 20px;
+    padding: 20px;
+    background: #fef2f2;
+    border: 2px solid #dc2626;
+    border-radius: 8px;
+    text-align: center;
+}
+
+.alert-box h3 {
+    color: #dc2626;
+    margin-bottom: 10px;
+}
+
+.countdown-text {
+    font-size: 18px;
+    font-weight: bold;
+    margin: 12px 0;
+    color: #991b1b;
+}
+
+.cancel-btn {
+    background: #16a34a;
+    color: white;
+    width: 100%;
+    font-size: 16px;
+}
