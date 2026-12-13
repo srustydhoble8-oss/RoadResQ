@@ -1,0 +1,80 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RoadResQ | Emergency Response</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+
+    <header>
+        <h1>🚑 RoadResQ</h1>
+        <p>Intelligent Road Safety & Emergency Response</p>
+    </header>
+
+    <main>
+        <section class="hero">
+            <h2>Your Safety Matters</h2>
+            <p>Report an incident and share its location
+               with our demonstration response dashboard.</p>
+
+            <button id="locationBtn" class="location-btn">
+                Get My Location
+            </button>
+
+            <p id="locationStatus">Location not captured yet.</p>
+        </section>
+
+        <section class="report-card">
+            <h2>Emergency Incident Report</h2>
+
+            <form id="incidentForm">
+
+                <label for="userName">Your Name</label>
+                <input
+                    type="text"
+                    id="userName"
+                    placeholder="Enter your name"
+                    required
+                >
+
+                <label for="description">Incident Description</label>
+                <textarea
+                    id="description"
+                    placeholder="Describe the incident"
+                    required
+                ></textarea>
+
+                <button type="submit" id="sosButton">
+                    SUBMIT SOS REPORT
+                </button>
+
+            </form>
+
+            <p id="message"></p>
+        </section>
+
+        <section class="dashboard">
+            <h2>Recent Incident Reports</h2>
+            <button id="refreshBtn" class="refresh-btn">
+                Refresh Reports
+            </button>
+            <div id="incidentList">
+                Loading reports...
+            </div>
+        </section>
+
+    </main>
+
+    <footer>
+        <p>RoadResQ | Hackathon Prototype</p>
+        <p>This is a demonstration system, not an actual
+           emergency dispatch service.</p>
+    </footer>
+
+    <script src="/static/script.js"></script>
+</body>
+</html>
