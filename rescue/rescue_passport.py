@@ -1,0 +1,4 @@
+from datetime import datetime,timezone
+from rescue.location_confidence import calculate_location_confidence
+def generate_rescue_passport(i):
+    return {"passport_id":f"RRQ-{i['id']}","incident_id":i["id"],"created_at":i.get("created_at"),"generated_at":datetime.now(timezone.utc).isoformat(),"location":{"latitude":i.get("latitude"),"longitude":i.get("longitude"),"gps_accuracy":i.get("gps_accuracy"),"road_name":i.get("road_name"),"travel_direction":i.get("travel_direction"),"carriageway":i.get("carriageway"),"kilometre_marker":i.get("kilometre_marker"),"landmark":i.get("landmark"),"access_point":i.get("access_point"),"source":i.get("location_source"),"verified":bool(i.get("location_verified"))},"location_completeness":calculate_location_confidence(i),"incident":{"user_name":i.get("user_name"),"description":i.get("description"),"status":i.get("status")}}

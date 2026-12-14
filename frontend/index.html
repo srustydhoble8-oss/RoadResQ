@@ -1,106 +1,118 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>RoadResQ | Emergency Response</title>
-    <link rel="stylesheet" href="/static/style.css">
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>RoadResQ - First-Right Care Network</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/static/style.css">
 </head>
-
 <body>
+<div class="auth-gate" id="authGate" hidden>
+  <section class="auth-card" aria-labelledby="authHeading">
+    <div class="brand-mark">R</div>
+    <h1 id="authHeading">Sign in to RoadResQ</h1>
+    <p>Access is limited to authorized operations users.</p>
+    <form id="loginForm" class="form-grid">
+      <div class="field span-2"><label for="loginEmail">Email</label><input id="loginEmail" type="email" autocomplete="username" required></div>
+      <div class="field span-2"><label for="loginPassword">Password</label><input id="loginPassword" type="password" autocomplete="current-password" required></div>
+      <div class="span-2"><button class="primary-button" type="submit">Sign in</button></div>
+      <p class="span-2 auth-error" id="authError" role="alert"></p>
+    </form>
+    <p class="muted">An administrator account must be provisioned by an authorized operator.</p>
+  </section>
+</div>
+<aside class="sidebar" id="sidebar">
+  <div class="brand"><div class="brand-mark">R</div><div><strong>RoadResQ</strong><span>First-Right Care</span></div></div>
+  <nav>
+    <button class="nav-item active" data-page="overview"><span>◫</span>Overview</button>
+    <button class="nav-item" data-page="incidents"><span>⚑</span>Incidents</button>
+    <button class="nav-item" data-page="passport"><span>▤</span>Rescue Passport</button>
+    <button class="nav-item" data-page="carematch"><span>+</span>CareMatch</button>
+    <button class="nav-item" data-page="ambulances"><span>◆</span>Ambulances</button>
+    <button class="nav-item" data-page="timeline"><span>◷</span>Timeline</button>
+    <button class="nav-item" data-page="intelligence"><span>⌁</span>Intelligence</button>
+    <button class="nav-item" data-page="hardware"><span>⌘</span>Hardware Center</button>
+    <button class="nav-item" data-page="analytics"><span>▥</span>Analytics</button>
+    <button class="nav-item" data-page="settings"><span>⚙</span>Settings</button>
+  </nav>
+  <div class="sidebar-footer"><div class="demo-badge">DEMO ENVIRONMENT</div><p>No real emergency services are connected.</p></div>
+</aside>
+<div class="app-shell">
+  <header class="topbar"><button class="menu-button" id="menuButton">☰</button><div><h1 id="pageTitle">Operations Overview</h1><p id="pageSubtitle">Coordination view</p></div><div class="top-actions"><span class="system-status"><i></i>System operational</span><button class="icon-button" id="newIncidentTop">＋ New incident</button><button class="avatar" id="logoutButton" aria-label="Sign out">DR</button></div></header>
+  <main class="content">
+    <section class="page active" id="overview">
+      <div class="metric-grid" id="metricGrid"></div>
+      <article class="panel emergency-panel"><div class="panel-header"><div><h2>Emergency assistance</h2><p>User-initiated official emergency services; RoadResQ is not connected</p></div><span class="tag">No automatic calls</span></div><div class="emergency-actions"><a href="tel:112" class="danger-button">Call 112</a><a href="tel:1033" class="secondary-button">Call 1033</a><a href="tel:108" class="secondary-button">Call 108</a></div></article>
+      <div class="dashboard-grid">
+        <article class="panel"><div class="panel-header"><div><h2>Incident location map</h2><p>Incidents and real discovered facilities</p></div><span class="tag">Source-labelled data</span></div><div id="mainMap" class="map"></div></article>
+        <article class="panel"><div class="panel-header"><h2>Response activity</h2></div><div id="activityFeed" class="activity-feed"></div></article>
+      </div>
+      <article class="panel table-panel"><div class="panel-header"><div><h2>Recent incidents</h2><p>Active coordination records</p></div><button class="text-button" data-page-link="incidents">View all</button></div><div class="table-wrap"><table><thead><tr><th>Incident</th><th>Location</th><th>Created</th><th>Verification</th><th>Status</th><th>Resources</th></tr></thead><tbody id="recentIncidents"></tbody></table></div></article>
+    </section>
 
-    <header>
-        <h1>🚑 RoadResQ</h1>
-        <p>Intelligent Road Safety & Emergency Response</p>
-    </header>
+    <section class="page" id="incidents">
+      <div class="toolbar"><input id="incidentSearch" type="search" placeholder="Search incident, road or reporter"><select id="incidentStatusFilter"><option value="">All statuses</option><option>Pending Verification</option><option>Verified</option><option>Response Assigned</option><option>Resolved</option></select><button class="primary-button" id="createIncidentButton">＋ Create incident</button></div>
+      <article class="panel table-panel"><div class="table-wrap"><table><thead><tr><th>ID</th><th>Reporter</th><th>Location</th><th>Status</th><th>Hospital</th><th>Ambulance</th><th>Created</th><th></th></tr></thead><tbody id="incidentTable"></tbody></table></div></article>
+      <article class="panel detail-panel" id="incidentDetail"><div class="panel-header"><div><h2>Incident actions</h2><p>Select an incident to view details and update status</p></div></div><div id="incidentDetailBody" class="passport-summary"><p class="muted">No incident selected.</p></div></article>
+    </section>
 
-    <main>
-        <section class="hero">
-            <h2>Your Safety Matters</h2>
-            <p>Report an incident and share its location
-               with our demonstration response dashboard.</p>
+    <section class="page" id="passport">
+      <div class="passport-layout">
+        <article class="panel"><div class="panel-header"><div><h2>Rescue Passport</h2><p>Structured incident and location record</p></div><span id="passportStatus" class="tag">No incident selected</span></div>
+          <form id="incidentForm" class="form-grid">
+            <div class="field"><label>Reporter name</label><input id="reporterName" required placeholder="Name or Unknown"></div>
+            <div class="field"><label>Road / highway</label><input id="roadName" value="NH-44 (Nagpur–Hyderabad Corridor)" required></div>
+            <div class="field"><label>Travel direction</label><select id="travelDirection"><option value="">Select direction</option><option>Nagpur-bound</option><option>Hyderabad-bound</option><option>North</option><option>South</option></select></div>
+            <div class="field"><label>Carriageway</label><select id="carriageway"><option>Left-side carriageway</option><option>Right-side carriageway</option><option>Service road access</option><option>Unknown</option></select></div>
+            <div class="field"><label>Kilometre marker</label><input id="kilometreMarker" placeholder="e.g. KM 125"></div>
+            <div class="field"><label>Nearby landmark</label><input id="landmark" placeholder="Toll plaza, bridge or town"></div>
+            <div class="field"><label>Safe access point</label><input id="accessPoint" placeholder="Exit, gate or lay-by"></div>
+            <div class="field"><label>People reportedly involved</label><input id="peopleCount" type="number" min="0"></div>
+            <div class="field span-2"><label>Incident description</label><textarea id="incidentDescription" required placeholder="Vehicle type, blocked lane or non-clinical observations"></textarea></div>
+            <div class="field span-2"><label>Additional location notes</label><textarea id="locationNotes"></textarea></div>
+            <div class="location-actions span-2"><button type="button" class="secondary-button" id="detectLocation">◎ Detect my location</button><button type="button" class="secondary-button" id="clearLocation">× Clear location</button><span id="locationStatus" class="location-status">No location captured</span></div>
+            <div class="span-2"><button type="submit" class="danger-button" id="createPassportButton">Create Rescue Passport</button></div>
+          </form>
+        </article>
+        <article class="panel"><div class="panel-header"><div><h2>Location map</h2><p>Manually adjust the map pin if needed</p></div></div><div id="passportMap" class="map"></div><div id="selectedPassport" class="passport-summary"></div></article>
+      </div>
+    </section>
 
-            <button id="locationBtn" class="location-btn">
-                Get My Location
-            </button>
-
-            <p id="locationStatus">Location not captured yet.</p>
-        </section>
-                
-                <!-- DAY 3: CRASH DETECTION SIMULATOR -->
-        <section class="simulator-card">
-            <h2>🚨 Crash Detection Simulator</h2>
-            <p>Test sensor readings to simulate a vehicle collision.</p>
-            
-            <label for="accelInput">Acceleration (m/s²) [Crash >= 15]</label>
-            <input type="number" id="accelInput" value="18" step="any">
-
-            <label for="rotInput">Rotation / Tilt (deg/s) [Crash >= 100]</label>
-            <input type="number" id="rotInput" value="120" step="any">
-
-            <label for="speedInput">Sudden Speed Drop (km/h) [Crash >= 20]</label>
-            <input type="number" id="speedInput" value="35" step="any">
-
-            <button type="button" id="simulateBtn" class="sim-btn">Simulate Sensor Reading</button>
-
-            <!-- False Alarm Cancellation Box (Shuru mein chhupa rahega) -->
-            <div id="alertBox" class="alert-box" style="display: none;">
-                <h3>⚠️ POTENTIAL CRASH DETECTED!</h3>
-                <p id="alertReason"></p>
-                <p class="countdown-text">Sending automatic SOS in <span id="countdown">10</span> seconds...</p>
-                <button type="button" id="cancelAlertBtn" class="cancel-btn">I AM SAFE (CANCEL ALARM)</button>
-            </div>
-        </section>
-
-
-        <section class="report-card">
-            <h2>Emergency Incident Report</h2>
-
-            <form id="incidentForm">
-
-                <label for="userName">Your Name</label>
-                <input
-                    type="text"
-                    id="userName"
-                    placeholder="Enter your name"
-                    required
-                >
-
-                <label for="description">Incident Description</label>
-                <textarea
-                    id="description"
-                    placeholder="Describe the incident"
-                    required
-                ></textarea>
-
-                <button type="submit" id="sosButton">
-                    SUBMIT SOS REPORT
-                </button>
-
-            </form>
-
-            <p id="message"></p>
-        </section>
-
-        <section class="dashboard">
-            <h2>Recent Incident Reports</h2>
-            <button id="refreshBtn" class="refresh-btn">
-                Refresh Reports
-            </button>
-            <div id="incidentList">
-                Loading reports...
-            </div>
-        </section>
-
-    </main>
-
-    <footer>
-        <p>RoadResQ | Hackathon Prototype</p>
-        <p>This is a demonstration system, not an actual
-           emergency dispatch service.</p>
-    </footer>
-
-    <script src="/static/script.js"></script>
+    <section class="page" id="carematch">
+      <div class="toolbar"><select id="carematchIncident"><option value="">Select incident</option></select><span class="context-label">OpenStreetMap discovered facilities only</span><button class="secondary-button" id="refreshHospitals">Discover nearby facilities</button></div>
+      <div id="carematchLocationHelp" class="notice">Select an incident above to load its saved location and search nearby hospitals.</div>
+      <article class="panel carematch-map-panel">
+        <div class="panel-header"><div><h2>Selected incident and nearby facilities</h2><p id="carematchSource">Source: OpenStreetMap / Overpass. Clinical capability is not inferred.</p></div></div>
+        <div id="carematchMap" class="map"></div>
+        <p id="carematchMapStatus" class="map-status" aria-live="polite"></p>
+        <div class="map-legend"><span><i class="legend-incident"></i> Selected incident</span><span><i class="legend-facility"></i> Discovered hospital</span></div>
+      </article>
+      <div id="hospitalGrid" class="hospital-grid"></div>
+    </section>
+    <section class="page" id="ambulances">
+      <div class="toolbar"><select id="ambulanceIncident"><option value="">Select incident</option></select><select id="ambulanceSelect"><option value="">Select available ambulance</option></select><button class="primary-button" id="assignAmbulance">Assign locally</button><button class="secondary-button" id="prepareNotification">Prepare hospital notification</button></div>
+      <div class="dashboard-grid"><article class="panel"><div class="panel-header"><h2>Ambulance fleet</h2></div><div id="ambulanceGrid" class="resource-list"></div></article><article class="panel"><div class="panel-header"><h2>Coordination map</h2></div><div id="ambulanceMap" class="map"></div></article></div>
+      <article class="panel detail-panel"><div class="panel-header"><h2>Hospital handshake</h2></div><div id="handshakeStatus" class="passport-summary"><p class="muted">Select an incident and prepare a notification.</p></div></article>
+    </section>
+    <section class="page" id="timeline"><article class="panel"><div class="panel-header"><div><h2>Rescue timeline</h2></div><select id="timelineIncident"><option value="">Select incident</option></select></div><div id="timelineFeed" class="timeline-feed"></div></article></section>
+    <section class="page" id="intelligence"><div class="dashboard-grid"><article class="panel"><div class="panel-header"><h2>Corridor coverage</h2></div><div id="intelligenceMap" class="map"></div></article><article class="panel"><div class="panel-header"><h2>Coverage indicators</h2></div><canvas id="coverageChart"></canvas></article></div></section>
+    <section class="page" id="hardware"><div class="dashboard-grid"><article class="panel"><div class="panel-header"><h2>Hardware-ready devices</h2></div><form id="deviceForm" class="form-grid"><div class="field span-2"><label>Device ID</label><input id="deviceId" required placeholder="RR-DEVICE-001"></div><div class="field span-2"><label>Device name</label><input id="deviceName" required></div><div class="span-2"><button class="primary-button">Register device</button></div></form><div id="deviceList" class="resource-list"></div></article><article class="panel"><div class="panel-header"><h2>Software detection simulator</h2></div><div class="form-grid"><div class="field"><label>Acceleration</label><input id="acceleration" type="number" value="18"></div><div class="field"><label>Rotation</label><input id="rotation" type="number" value="125"></div><div class="field span-2"><label>Speed change</label><input id="speedChange" type="number" value="40"></div><div class="span-2"><button class="warning-button" id="runSimulation">Run illustrative simulation</button></div></div><div id="simulationResult" class="simulation-result"></div></article></div></section>
+    <section class="page" id="analytics"><div class="metric-grid" id="analyticsMetrics"></div><div class="dashboard-grid"><article class="panel"><div class="panel-header"><h2>Incidents by status</h2></div><canvas id="statusChart"></canvas></article><article class="panel"><div class="panel-header"><h2>Incidents by highway</h2></div><canvas id="roadChart"></canvas></article></div></section>
+    <section class="page" id="settings">
+      <article class="panel settings-panel">
+        <div class="panel-header"><h2>System settings</h2></div>
+        <div class="settings-row"><div><strong>Emergency integrations</strong><p>112 / 108 / NHAI 1033</p></div><span class="tag neutral">Not connected</span></div>
+        <div class="settings-row"><div><strong>Hospital discovery</strong><p>OpenStreetMap / Overpass; live reachability depends on the external service</p></div><span class="tag neutral">Configured</span></div>
+        <div class="settings-row"><div><strong>Hospital availability</strong><p>Live verified facility telemetry</p></div><span class="tag neutral">Not connected</span></div>
+        <div class="settings-row"><div><strong>Ambulance tracking</strong><p>Authenticated partner GPS updates</p></div><span class="tag neutral" id="partnerNetworkStatus">Not connected</span></div>
+        <div class="notice">RoadResQ does not contact emergency services or real hospitals. Facility presence comes from OpenStreetMap and clinical capability remains unknown unless independently verified.</div>
+      </article>
+    </section>
+  </main>
+</div>
+<div class="modal-backdrop" id="incidentModal"><article class="modal"><div class="modal-header"><div><h2>Create incident</h2></div><button class="close-button" data-close-modal>×</button></div><form id="quickIncidentForm" class="form-grid"><div class="field"><label>Reporter name</label><input id="quickName" required></div><div class="field"><label>Road / highway</label><input id="quickRoad" value="NH-44"></div><div class="field span-2"><label>Description</label><textarea id="quickDescription" required></textarea></div><div class="span-2 modal-actions"><button type="button" class="secondary-button" data-close-modal>Cancel</button><button class="primary-button">Create incident</button></div></form></article></div>
+<div class="modal-backdrop" id="simulationModal"><article class="modal confirmation-modal"><div class="warning-icon">!</div><h2>Potential incident detected</h2><p id="simulationReason"></p><p class="muted">Illustrative event. Confirm before creating a pending record.</p><div class="modal-actions"><button class="secondary-button" id="cancelSimulation">Cancel false alarm</button><button class="danger-button" id="confirmSimulation">Confirm pending event</button></div></article></div>
+<div class="toast" id="toast"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script><script src="/static/script.js"></script>
 </body>
 </html>
