@@ -14,8 +14,16 @@ python backend/app.py
 ```
 
 Open `http://127.0.0.1:5000`.
-The administrator command prompts for an email, display name, and a password of
-at least 12 characters. No default administrator or password is created.
+The Flask process serves both the frontend and API on the same origin. Do not
+open `frontend/index.html` directly or use a separate static-file server; the
+frontend API client targets the origin serving the app, and same-origin cookies
+do not require CORS configuration.
+
+The administrator command prompts for an email, display name, and a password
+of at least 12 characters using at least three character classes. No default
+administrator or password is created. After signing in, administrators can
+provision accounts with role selection in **Settings**. There is no public
+registration endpoint.
 
 The application requires a sign-in. In production, set `ROADRESQ_ENV=production`,
 provide a long random `FLASK_SECRET_KEY`, set `SESSION_COOKIE_SECURE=1`, and run
@@ -54,6 +62,9 @@ fresh database.
 
 - Session sign-in: `POST /api/v1/auth/login`; sign-out: `POST /api/v1/auth/logout`.
 - Session and CSRF helpers: `GET /api/v1/auth/session` and `GET /api/v1/auth/csrf`.
+- Administrator account provisioning: `GET /api/v1/admin/account-roles` and
+  `POST /api/v1/admin/accounts`; both require an administrator session, and
+  account creation also requires a valid `X-CSRF-Token`.
 - API schema: `GET /api/v1/openapi.json`; liveness: `GET /api/v1/health`.
 - Versioned incident, CareMatch, ambulance, device, and analytics routes are
   available under `/api/v1/`. Legacy `/api/` paths remain for the current UI.
@@ -100,5 +111,8 @@ Incident coordinates must be supplied as a complete, finite, in-range latitude/l
 ```powershell
 python -m pytest -q
 python backend/app.py
-curl http://127.0.0.1:5000/api/dashboard-data
+curl.exe http://127.0.0.1:5000/api/v1/health
 ```
+
+The dashboard API requires an authenticated session, so an anonymous request to
+`/api/dashboard-data` is expected to return `401`.

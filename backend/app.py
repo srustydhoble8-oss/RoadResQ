@@ -7,6 +7,7 @@ import urllib.parse
 import urllib.request
 import urllib.error
 import secrets
+import time
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
 from alembic import command
@@ -15,9 +16,10 @@ BASE_DIR=Path(__file__).resolve().parent
 sys.path.append(str(BASE_DIR.parent))
 from flask import Flask,request,jsonify,send_from_directory
 from backend.auth import install_auth
+from backend.account_provisioning import admin_blueprint
 from backend.database import initialize_database,get_connection,get_ranked_hospitals,get_incident_by_id,update_incident_location_fields,verify_incident_location,log_event
 from detection.detection_logic import detect_potential_crash
-from backend.limits import limiter
+from backend.rate_limit import limiter
 from backend.openapi import OPENAPI_SPEC
 from rescue.rescue_passport import generate_rescue_passport
 
@@ -43,12 +45,45 @@ if os.environ.get("ROADRESQ_AUTO_MIGRATE","1").lower() not in {"0","false","no"}
     command.upgrade(Config(str(BASE_DIR.parent/"alembic.ini")),"head")
 install_auth(app)
 
+@app.before_request
+def validate_api_write_payload():
+    if not request.path.startswith("/api/") or request.method in {"GET","HEAD","OPTIONS"}:
+        return None
+    if request.endpoint in {
+        "auth.login","auth.logout","ambulance_location","register_partner_ambulance",
+        "partner_ambulance_location","partner_ambulance_availability"
+    }:
+        return None
+    if not isinstance(request.get_json(silent=True),dict):
+        return jsonify(error="A JSON object payload is required"),400
+
+app.register_blueprint(admin_blueprint)
+
 def valid_coordinate_pair(latitude,longitude):
     try:
         latitude=float(latitude);longitude=float(longitude)
     except (TypeError,ValueError):
         return False
     return math.isfinite(latitude) and math.isfinite(longitude) and -90<=latitude<=90 and -180<=longitude<=180
+
+def fetch_overpass_data(query):
+    request_data=urllib.parse.urlencode({"data":query}).encode("utf-8")
+    req=urllib.request.Request(
+        "https://overpass-api.de/api/interpreter",
+        data=request_data,
+        headers={"User-Agent":"RoadResQ/1.0 emergency coordination prototype"},
+    )
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req,timeout=20) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if attempt or exc.code not in {408,429,500,502,503,504}:
+                raise
+        except (urllib.error.URLError,TimeoutError,OSError):
+            if attempt:
+                raise
+        time.sleep(0.5)
 
 @app.route("/")
 def home():return send_from_directory(FRONTEND,"index.html")
@@ -223,18 +258,20 @@ def verify_location(id):
     if not incident:return jsonify(error="Incident not found"),404
     d=request.get_json(silent=True) or {}
     value=d.get("verified",True)
-    verified=value is True or str(value).lower()=="true"
+    if not isinstance(value,bool):return jsonify(error="verified must be a boolean"),400
+    verified=value
     if verified and not valid_coordinate_pair(incident.get("latitude"),incident.get("longitude")):
         return jsonify(error="Cannot verify a location without valid saved coordinates"),400
-    verify_incident_location(id,verified)
-    log_event(id,"Location verified" if verified else "Location verification removed","Authorized user")
+    next_status="Verified" if verified else ("Pending Verification" if incident.get("status")=="Verified" else incident.get("status"))
     c=get_connection()
-    c.execute("UPDATE incidents SET status='Verified' WHERE id=?",(id,))
+    c.execute("UPDATE incidents SET location_verified=?,status=? WHERE id=?",(1 if verified else 0,next_status,id))
     c.commit();c.close()
+    log_event(id,"Location verified" if verified else "Location verification removed","Authorized user")
     return jsonify(passport=generate_rescue_passport(get_incident_by_id(id)))
 
 @app.route("/api/incidents/<int:id>/timeline")
 def timeline(id):
+    if not get_incident_by_id(id):return jsonify(error="Incident not found"),404
     c=get_connection();r=[dict(x) for x in c.execute("SELECT event,timestamp,source FROM response_logs WHERE incident_id=? ORDER BY id",(id,))];c.close();return jsonify(events=r)
 
 @app.route("/api/incidents/<int:id>/status",methods=["PATCH"])
@@ -288,16 +325,20 @@ def nearby_hospitals():
       nwr["healthcare"="hospital"](around:{radius_m},{latitude},{longitude});
     );out center tags;"""
     try:
-        req=urllib.request.Request("https://overpass-api.de/api/interpreter",data=urllib.parse.urlencode({"data":query}).encode("utf-8"),headers={"User-Agent":"RoadResQ/1.0 emergency coordination prototype"})
-        with urllib.request.urlopen(req,timeout=20) as response:
-            osm=json.loads(response.read().decode("utf-8"))
+        osm=fetch_overpass_data(query)
     except urllib.error.HTTPError as exc:
         return jsonify(error="OpenStreetMap facility source returned an HTTP error",source="OpenStreetMap/Overpass",status=exc.code),503
-    except urllib.error.URLError as exc:
-        return jsonify(error="OpenStreetMap facility source unavailable",source="OpenStreetMap/Overpass",details=str(exc)),503
     except TimeoutError:
         return jsonify(error="OpenStreetMap facility search timed out",source="OpenStreetMap/Overpass"),503
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason,TimeoutError):
+            return jsonify(error="OpenStreetMap facility search timed out",source="OpenStreetMap/Overpass"),503
+        return jsonify(error="OpenStreetMap facility source unavailable",source="OpenStreetMap/Overpass",details=str(exc)),503
+    except OSError:
+        return jsonify(error="OpenStreetMap facility source unavailable",source="OpenStreetMap/Overpass"),503
     except (json.JSONDecodeError,UnicodeDecodeError):
+        return jsonify(error="OpenStreetMap facility source returned invalid data",source="OpenStreetMap/Overpass"),502
+    if not isinstance(osm,dict) or not isinstance(osm.get("elements"),list):
         return jsonify(error="OpenStreetMap facility source returned invalid data",source="OpenStreetMap/Overpass"),502
 
     def haversine(lat1,lon1,lat2,lon2):
@@ -413,9 +454,38 @@ def hospital_matches(id):
 
 @app.route("/api/incidents/<int:id>/dispatch",methods=["POST"])
 def dispatch(id):
-    d=request.get_json(silent=True) or {};c=get_connection();h=c.execute("SELECT name FROM hospitals WHERE id=?",(d.get("hospital_id"),)).fetchone();a=c.execute("SELECT code FROM ambulances WHERE id=?",(d.get("ambulance_id"),)).fetchone()
-    if not h or not a:c.close();return jsonify(error="Select valid hospital and ambulance"),400
-    c.execute("UPDATE incidents SET assigned_hospital_id=?,assigned_ambulance_id=?,status='Response Assigned' WHERE id=?",(d["hospital_id"],d["ambulance_id"],id));c.execute("UPDATE ambulances SET status='Assigned' WHERE id=?",(d["ambulance_id"],));c.commit();c.close();log_event(id,f"{a['code']} assigned and {h['name']} selected","Dispatcher");return jsonify(message="Assignment recorded")
+    if not get_incident_by_id(id):return jsonify(error="Incident not found"),404
+    d=request.get_json(silent=True)
+    try:
+        if isinstance(d.get("hospital_id"),bool) or isinstance(d.get("ambulance_id"),bool):raise ValueError
+        hospital_id=int(d["hospital_id"]);ambulance_id=int(d["ambulance_id"])
+        if hospital_id<1 or ambulance_id<1:raise ValueError
+    except (KeyError,TypeError,ValueError):
+        return jsonify(error="hospital_id and ambulance_id must be positive integers"),400
+    c=get_connection()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        incident=c.execute("SELECT id FROM incidents WHERE id=?",(id,)).fetchone()
+        if not incident:
+            c.rollback();return jsonify(error="Incident not found"),404
+        hospital=c.execute("SELECT id,name FROM hospitals WHERE id=?",(hospital_id,)).fetchone()
+        ambulance=c.execute("SELECT id,code,status FROM ambulances WHERE id=?",(ambulance_id,)).fetchone()
+        if not hospital or not ambulance:
+            c.rollback();return jsonify(error="Select valid hospital and ambulance"),400
+        if ambulance["status"]!="Available":
+            c.rollback();return jsonify(error="Ambulance is not available"),409
+        c.execute("UPDATE incidents SET assigned_hospital_id=?,assigned_ambulance_id=?,status='Response Assigned' WHERE id=?",(hospital_id,ambulance_id,id))
+        c.execute("UPDATE ambulances SET status='Assigned' WHERE id=? AND status='Available'",(ambulance_id,))
+        if c.execute("SELECT changes()").fetchone()[0]!=1:
+            c.rollback();return jsonify(error="Ambulance is no longer available"),409
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+    log_event(id,f"{ambulance['code']} assigned and {hospital['name']} selected","Dispatcher")
+    return jsonify(message="Assignment recorded")
 
 @app.route("/api/incidents/<int:id>/hospital-selection",methods=["POST"])
 def select_hospital(id):
@@ -455,6 +525,8 @@ def register_partner_ambulance():
         return jsonify(error="Partner registration is disabled until PARTNER_ADMIN_TOKEN is configured"),503
     if request.headers.get("X-Admin-Token")!=admin_token:
         return jsonify(error="Partner admin authentication required"),401
+    if not isinstance(d,dict):
+        return jsonify(error="A JSON object payload is required"),400
     provider=str(d.get("provider","")).strip()
     vehicle_type=str(d.get("vehicle_type","")).strip()
     if not provider or not vehicle_type:
@@ -490,7 +562,8 @@ def authenticate_partner():
 def partner_ambulance_location():
     partner=authenticate_partner()
     if not partner:return jsonify(error="Valid X-Partner-Key credential required"),401
-    d=request.get_json(silent=True) or {}
+    d=request.get_json(silent=True)
+    if not isinstance(d,dict):return jsonify(error="A JSON object payload is required"),400
     try:
         lat=float(d["latitude"]);lon=float(d["longitude"])
         accuracy=None if d.get("accuracy") is None else float(d["accuracy"])
@@ -507,7 +580,9 @@ def partner_ambulance_location():
 def partner_ambulance_availability(ambulance_id):
     partner=authenticate_partner()
     if not partner or partner["id"]!=ambulance_id:return jsonify(error="Valid partner credential required"),401
-    d=request.get_json(silent=True) or {};status=d.get("availability_status")
+    d=request.get_json(silent=True)
+    if not isinstance(d,dict):return jsonify(error="A JSON object payload is required"),400
+    status=d.get("availability_status")
     allowed={"Available","Unavailable","Offline"}
     if status not in allowed:return jsonify(error="availability_status must be Available, Unavailable or Offline"),400
     c=get_connection()
@@ -525,9 +600,12 @@ def nearby_ambulances():
     if not math.isfinite(radius) or radius<=0 or radius>100:return jsonify(error="radius_km must be between 0 and 100"),400
     c=get_connection();rows=[dict(r) for r in c.execute("""SELECT id,code,type,provider,service_region,equipment_category,status,
         availability_status,connection_status,latitude,longitude,last_update,stale_after_minutes
-        FROM ambulances WHERE connection_status='Connected' AND latitude IS NOT NULL AND longitude IS NOT NULL""").fetchall()]
+        FROM ambulances WHERE connection_status='Connected' AND latitude IS NOT NULL AND longitude IS NOT NULL
+        AND UPPER(COALESCE(partner_id,'')) NOT LIKE 'TEST-%'
+        AND UPPER(COALESCE(code,'')) NOT LIKE 'TEST-%'""").fetchall()]
     c.close();results=[]
     for r in rows:
+        if not valid_coordinate_pair(r["latitude"],r["longitude"]):continue
         p1,lon1,p2,lon2=map(math.radians,[lat,lon,float(r["latitude"]),float(r["longitude"])])
         dlat=p2-p1;dlon=lon2-lon1
         a=math.sin(dlat/2)**2+math.cos(p1)*math.cos(p2)*math.sin(dlon/2)**2
@@ -561,6 +639,7 @@ def ambulance_status(ambulance_id):
 def get_ambulance_location(ambulance_id):
     c=get_connection();r=c.execute("SELECT latitude,longitude,accuracy,recorded_at FROM ambulance_locations WHERE ambulance_id=? ORDER BY id DESC LIMIT 1",(ambulance_id,)).fetchone();ambulance=c.execute("""SELECT id,code,type,provider,service_region,equipment_category,status,
         availability_status,connection_status,last_update,stale_after_minutes FROM ambulances WHERE id=?""",(ambulance_id,)).fetchone();c.close()
+    if not ambulance:return jsonify(error="Ambulance not found"),404
     location=dict(r) if r else {"latitude":None,"longitude":None,"accuracy":None,"recorded_at":None}
     return jsonify({"location":location,"ambulance":dict(ambulance) if ambulance else None})
 
@@ -665,7 +744,9 @@ def simulate():
 def register_device():
     d=request.get_json(silent=True) or {};device=str(d.get("device_id","")).strip();name=str(d.get("name","")).strip()
     if not device or not name:return jsonify(error="Device ID and name are required"),400
-    c=get_connection();c.execute("INSERT OR IGNORE INTO devices(device_id,name,status,last_seen) VALUES(?,?,?,?)",(device,name,"Registered","Never seen"));c.commit();c.close();return jsonify(message="Device registered"),201
+    c=get_connection();cursor=c.execute("INSERT OR IGNORE INTO devices(device_id,name,status,last_seen) VALUES(?,?,?,?)",(device,name,"Registered","Never seen"))
+    if cursor.rowcount==0:c.close();return jsonify(error="Device already exists"),409
+    c.commit();c.close();return jsonify(message="Device registered"),201
 @app.route("/api/devices")
 def devices():
     c=get_connection();r=[dict(x) for x in c.execute("SELECT * FROM devices").fetchall()];c.close();return jsonify(r)
@@ -673,7 +754,12 @@ def devices():
 def telemetry():
     d=request.get_json(silent=True) or {};device=str(d.get("device_id","")).strip()
     if not device:return jsonify(error="device_id is required"),400
-    c=get_connection();c.execute("INSERT INTO device_telemetry(device_id,payload,received_at) VALUES(?,?,datetime('now'))",(device,__import__("json").dumps(d)));c.execute("UPDATE devices SET status='Connected',last_seen=datetime('now') WHERE device_id=?",(device,));c.commit();c.close();return jsonify(message="Telemetry received"),202
+    c=get_connection()
+    registered=c.execute("SELECT device_id FROM devices WHERE device_id=?",(device,)).fetchone()
+    if not registered:c.close();return jsonify(error="Device is not registered"),404
+    c.execute("INSERT INTO device_telemetry(device_id,payload,received_at) VALUES(?,?,datetime('now'))",(device,json.dumps(d)))
+    c.execute("UPDATE devices SET status='Connected',last_seen=datetime('now') WHERE device_id=?",(device,))
+    c.commit();c.close();return jsonify(message="Telemetry received"),202
 
 @app.route("/api/analytics/overview")
 def analytics():
@@ -730,10 +816,12 @@ VERSIONED_ROUTE_ALIASES = (
     ("/api/v1/incidents/<int:id>/status", "status", ["PATCH"]),
     ("/api/v1/facilities/nearby", "nearby_hospitals", ["GET"]),
     ("/api/v1/incidents/<int:id>/facility-matches", "hospital_matches", ["GET"]),
+    ("/api/v1/incidents/<int:id>/hospital-selection", "select_hospital", ["POST"]),
     ("/api/v1/incidents/<int:id>/assignments/ambulance", "assign_ambulance", ["POST"]),
     ("/api/v1/incidents/<int:id>/notifications", "prepare_notification", ["POST"]),
     ("/api/v1/incidents/<int:id>/acknowledgements", "simulated_acknowledgement", ["POST"]),
     ("/api/v1/ambulances/nearby", "nearby_ambulances", ["GET"]),
+    ("/api/v1/ambulances/<int:ambulance_id>/status", "ambulance_status", ["PATCH"]),
     ("/api/v1/ambulances/<int:ambulance_id>/tracking", "get_ambulance_tracking", ["GET"]),
     ("/api/v1/hospitals", "hospitals", ["GET"]),
     ("/api/v1/hospitals/<int:hospital_id>/verification", "verify_hospital", ["PATCH"]),

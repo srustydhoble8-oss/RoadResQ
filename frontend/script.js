@@ -1,21 +1,155 @@
-let dashboard=null,selectedLocation=null,passportMap=null,passportMarker=null,pendingSimulation=null,editingIncidentId=null,charts=[],csrfToken="",applicationStarted=false;
+let dashboard=null,selectedLocation=null,passportMap=null,passportMarker=null,pendingSimulation=null,editingIncidentId=null,charts=[],csrfToken="",applicationStarted=false,dashboardPollingEnabled=true,currentUser=null,loginSubmitting=false,accountSubmitting=false;
 let carematchMap=null,carematchLayers=null,carematchTileLayer=null,carematchResizeObserver=null,carematchRequestId=0,carematchFacilityMarkers=[];
+const API_CONFIG=Object.freeze({baseUrl:window.location.origin,timeoutMs:45000});
+const OPERATIONS_ROLES=["administrator","dispatcher","responder"];
+const PAGE_ROLE_ACCESS={overview:OPERATIONS_ROLES,incidents:OPERATIONS_ROLES,passport:OPERATIONS_ROLES,carematch:OPERATIONS_ROLES,ambulances:["administrator","dispatcher"],timeline:OPERATIONS_ROLES,intelligence:OPERATIONS_ROLES,hardware:["administrator","responder"],analytics:["administrator","analyst"]};
 const titles={overview:["Operations Overview","Coordination view"],incidents:["Incident Management","Review and manage response records"],passport:["Rescue Passport","Structured location and incident information"],carematch:["CareMatch","Capability and availability intelligence"],ambulances:["Ambulance Coordination","Fleet status and assignment resources"],timeline:["Rescue Timeline","Auditable incident history"],intelligence:["Rescue Intelligence","Illustrative corridor coverage analysis"],hardware:["Hardware & Detection","Device-ready integration and simulation"],analytics:["Reports & Analytics","Database-derived operational metrics"],settings:["Settings","Environment and integration status"]};
 function esc(v){return v==null?"":String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[c]))}
 function toast(v){const t=document.getElementById("toast");t.textContent=v;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),2600)}
 function cls(s){return s==="Resolved"?"resolved":s==="Verified"?"verified":s==="Response Assigned"?"assigned":"pending"}
 function validCoordinates(latitude,longitude){if(latitude==null||longitude==null)return false;const lat=Number(latitude),lon=Number(longitude);return Number.isFinite(lat)&&Number.isFinite(lon)&&lat>=-90&&lat<=90&&lon>=-180&&lon<=180}
-async function api(p,o={}){const method=(o.method||"GET").toUpperCase(),headers={"Content-Type":"application/json",...(o.headers||{})};if(!["GET","HEAD","OPTIONS"].includes(method)&&csrfToken)headers["X-CSRF-Token"]=csrfToken;const r=await fetch(p,{...o,headers}),b=await r.json().catch(()=>({}));if(r.status===401&&!p.startsWith("/api/v1/auth/"))showAuthGate("Your session expired. Please sign in again.");if(!r.ok){const error=new Error(b.error||"Request failed");error.status=r.status;throw error}return b}
+function apiError(message,status){const error=new Error(message);error.status=status;return error}
+async function api(path,options={}){
+  const method=(options.method||"GET").toUpperCase(),headers={"Accept":"application/json",...(options.headers||{})};
+  if(options.body&&!headers["Content-Type"])headers["Content-Type"]="application/json";
+  if(!["GET","HEAD","OPTIONS"].includes(method)&&csrfToken)headers["X-CSRF-Token"]=csrfToken;
+  const controller=new AbortController(),timeoutMs=options.timeoutMs||API_CONFIG.timeoutMs;
+  let timedOut=false,response,raw;
+  const timeout=window.setTimeout(()=>{timedOut=true;controller.abort()},timeoutMs);
+  const fetchOptions={...options,method,headers,credentials:"same-origin",signal:controller.signal};
+  delete fetchOptions.timeoutMs;
+  try{
+    response=await fetch(new URL(path,API_CONFIG.baseUrl).toString(),fetchOptions);
+    raw=await response.text();
+  }catch(error){
+    if(timedOut)throw apiError(`The request to ${path} timed out. Please retry.`,0);
+    throw apiError(`Cannot connect to the RoadResQ backend at ${API_CONFIG.baseUrl}. Start Flask and open the application from that address.`,0);
+  }finally{window.clearTimeout(timeout)}
+  let body=null;
+  if(raw){
+    try{body=JSON.parse(raw)}
+    catch(error){if(response.ok)throw apiError("The RoadResQ backend returned an invalid response.",response.status)}
+  }
+  if(!response.ok){
+    if(response.status===401&&!path.startsWith("/api/v1/auth/")){applicationStarted=false;dashboardPollingEnabled=false;currentUser=null;showAuthGate("Your session expired. Please sign in again.")}
+    const statusMessage={401:"Authentication is required. Please sign in again.",403:"You are not authorized to perform this action.",404:"The requested RoadResQ API endpoint was not found.",500:"The RoadResQ server encountered an error. Check the backend logs."}[response.status];
+    throw apiError(body&&typeof body.error==="string"?body.error:statusMessage||`The request failed with HTTP ${response.status}.`,response.status);
+  }
+  if(!raw.trim()&&response.status===204)return{};
+  if(!raw.trim()||body===null)throw apiError("The RoadResQ backend returned an empty or invalid response.",response.status);
+  return body;
+}
 function showAuthGate(message){const gate=document.getElementById("authGate");gate.hidden=false;document.getElementById("authError").textContent=message||""}
-function startApplication(){if(applicationStarted)return;applicationStarted=true;document.getElementById("authGate").hidden=true;loadDashboard();loadDevices()}
-async function initializeAuthentication(){try{const csrfResponse=await fetch("/api/v1/auth/csrf"),csrfData=await csrfResponse.json();if(!csrfResponse.ok)throw new Error(csrfData.error||"Authentication service is unavailable.");csrfToken=csrfData.csrf_token;const response=await fetch("/api/v1/auth/session"),data=await response.json();if(response.ok&&data.user){startApplication();return}if(!response.ok)throw new Error(data.error||"Authentication service is unavailable.");showAuthGate("")}catch(error){showAuthGate(error.message)}}
-document.getElementById("loginForm").onsubmit=async event=>{event.preventDefault();const button=event.target.querySelector("button[type=submit]");button.disabled=true;document.getElementById("authError").textContent="";try{const response=await fetch("/api/v1/auth/login",{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrfToken},body:JSON.stringify({email:document.getElementById("loginEmail").value,password:document.getElementById("loginPassword").value})}),data=await response.json();if(!response.ok)throw new Error(data.error||"Sign-in failed.");csrfToken=data.csrf_token;document.getElementById("loginPassword").value="";startApplication()}catch(error){document.getElementById("authError").textContent=error.message}finally{button.disabled=false}};
-document.getElementById("logoutButton").onclick=async()=>{try{await api("/api/v1/auth/logout",{method:"POST"})}catch(error){toast(error.message)}csrfToken="";applicationStarted=false;showAuthGate("You have signed out.");initializeAuthentication()};
-function setPage(page){if(page!=="carematch")carematchRequestId++;document.querySelectorAll(".page").forEach(e=>e.classList.toggle("active",e.id===page));document.querySelectorAll(".nav-item").forEach(e=>e.classList.toggle("active",e.dataset.page===page));document.getElementById("pageTitle").textContent=titles[page][0];document.getElementById("pageSubtitle").textContent=titles[page][1];document.getElementById("sidebar").classList.remove("open");if(page==="overview")initMap("mainMap");if(page==="ambulances")initMap("ambulanceMap");if(page==="intelligence")initMap("intelligenceMap");if(page==="passport")initPassportMap();if(page==="carematch"){const id=document.getElementById("carematchIncident").value;if(id)loadHospitalMatches(id);else{clearCarematchMap();document.getElementById("carematchLocationHelp").textContent="Select an incident to show its saved location and search nearby facilities.";document.getElementById("hospitalGrid").innerHTML=""}}if(page==="analytics")renderAnalytics()}
+function configureRoleAccess(roles){
+  document.querySelectorAll(".nav-item[data-page], [data-page-link]").forEach(button=>{
+    const page=button.dataset.page||button.dataset.pageLink,allowedRoles=PAGE_ROLE_ACCESS[page];
+    button.hidden=Boolean(allowedRoles&&!allowedRoles.some(role=>roles.includes(role)));
+  });
+}
+function startApplication(user){
+  currentUser=user;
+  const roles=Array.isArray(user?.roles)?user.roles:[],isAdministrator=roles.includes("administrator");
+  configureRoleAccess(roles);
+  document.getElementById("accountProvisioningPanel").hidden=!isAdministrator;
+  if(isAdministrator)loadProvisionableRoles();
+  document.getElementById("deviceForm").hidden=!isAdministrator;
+  document.getElementById("roleAccessNotice").hidden=true;
+  const canViewOperations=roles.some(role=>OPERATIONS_ROLES.includes(role));
+  document.getElementById("newIncidentTop").hidden=!canViewOperations;
+  if(!canViewOperations)dashboard=null;
+  if(applicationStarted)return;
+  applicationStarted=true;dashboardPollingEnabled=canViewOperations;document.getElementById("authGate").hidden=true;
+  if(canViewOperations)loadDashboard();
+  else if(roles.includes("analyst"))setPage("analytics");
+  else{document.getElementById("roleAccessNotice").textContent="Your account is authenticated, but this console has no workspace for its assigned partner role. Contact an authorized administrator.";document.getElementById("roleAccessNotice").hidden=false;setPage("settings")}
+  if(isAdministrator||roles.includes("responder"))loadDevices();
+  else document.getElementById("deviceList").innerHTML='<p class="muted">Device records are not available for your assigned role.</p>';
+}
+async function refreshCsrfToken(){const data=await api("/api/v1/auth/csrf");if(typeof data.csrf_token!=="string")throw new Error("The authentication service did not return a CSRF token.");csrfToken=data.csrf_token;return csrfToken}
+async function initializeAuthentication(){applicationStarted=false;currentUser=null;try{await refreshCsrfToken();const data=await api("/api/v1/auth/session");if(data.user){startApplication(data.user);return}showAuthGate("")}catch(error){showAuthGate(error.message)}}
+document.getElementById("loginForm").onsubmit=async event=>{
+  event.preventDefault();if(loginSubmitting)return;loginSubmitting=true;
+  const button=document.getElementById("loginSubmit"),errorBox=document.getElementById("authError"),originalText=button.textContent;
+  button.disabled=true;button.textContent="Signing in…";button.setAttribute("aria-busy","true");errorBox.textContent="";
+  const credentials={email:document.getElementById("loginEmail").value.trim(),password:document.getElementById("loginPassword").value};
+  try{
+    if(!csrfToken)await refreshCsrfToken();
+    const login=()=>api("/api/v1/auth/login",{method:"POST",body:JSON.stringify(credentials)});
+    let result;
+    try{result=await login()}
+    catch(error){if(error.status!==403||error.message!=="Valid X-CSRF-Token header required")throw error;await refreshCsrfToken();result=await login()}
+    csrfToken=result.csrf_token;document.getElementById("loginPassword").value="";startApplication(result.user)
+  }catch(error){errorBox.textContent=error.message}
+  finally{loginSubmitting=false;button.disabled=false;button.textContent=originalText;button.removeAttribute("aria-busy")}
+};
+async function loadProvisionableRoles(){
+  const select=document.getElementById("accountRole"),status=document.getElementById("accountStatus");
+  try{
+    const result=await api("/api/v1/admin/account-roles");
+    select.innerHTML='<option value="">Select a role</option>'+result.roles.map(role=>`<option value="${esc(role.name)}">${esc(role.name.replace(/_/g," "))} — ${esc(role.description)}</option>`).join("");
+  }catch(error){select.innerHTML='<option value="">Roles could not be loaded</option>';status.textContent=error.message;status.className="form-status error"}
+}
+function setAccountFieldError(inputId,errorId,message){
+  const input=document.getElementById(inputId),output=document.getElementById(errorId);
+  input.setAttribute("aria-invalid",message?"true":"false");output.textContent=message||"";
+}
+function passwordPolicyError(password){
+  if(password.length<12)return"Use at least 12 characters.";
+  if(password.length>128)return"Use no more than 128 characters.";
+  const classes=[/[a-z]/.test(password),/[A-Z]/.test(password),/[0-9]/.test(password),/[^A-Za-z0-9]/.test(password)];
+  return classes.filter(Boolean).length<3?"Include at least three of: lowercase, uppercase, number, or symbol.":"";
+}
+function validateAccountForm(){
+  const name=document.getElementById("accountName").value.trim(),email=document.getElementById("accountEmail"),password=document.getElementById("accountPassword").value,confirmation=document.getElementById("accountConfirmPassword").value,role=document.getElementById("accountRole").value;
+  const errors={name:name?"":"Enter the account holder’s name.",email:email.validity.valid?"":"Enter a valid email address.",password:passwordPolicyError(password),confirmation:confirmation===password?"":"Passwords do not match.",role:role?"":"Select an operations role."};
+  setAccountFieldError("accountName","accountNameError",errors.name);setAccountFieldError("accountEmail","accountEmailError",errors.email);setAccountFieldError("accountPassword","accountPasswordError",errors.password);setAccountFieldError("accountConfirmPassword","accountConfirmPasswordError",errors.confirmation);setAccountFieldError("accountRole","accountRoleError",errors.role);
+  return Object.values(errors).every(message=>!message);
+}
+document.querySelectorAll("[data-password-toggle]").forEach(button=>button.addEventListener("click",()=>{
+  const input=document.getElementById(button.dataset.passwordToggle),show=input.type==="password";
+  input.type=show?"text":"password";button.textContent=show?"Hide":"Show";button.setAttribute("aria-label",`${show?"Hide":"Show"} ${input.id==="accountPassword"?"password":"confirmation password"}`);
+}));
+function clearProvisioningStatus(){const status=document.getElementById("accountStatus");status.textContent="";status.className="form-status"}
+document.getElementById("accountName").addEventListener("input",event=>{setAccountFieldError("accountName","accountNameError",event.target.value.trim()?"":"Enter the account holder’s name.");clearProvisioningStatus()});
+document.getElementById("accountEmail").addEventListener("input",event=>{setAccountFieldError("accountEmail","accountEmailError",event.target.validity.valid?"":"Enter a valid email address.");clearProvisioningStatus()});
+document.getElementById("accountPassword").addEventListener("input",event=>{setAccountFieldError("accountPassword","accountPasswordError",passwordPolicyError(event.target.value));clearProvisioningStatus()});
+document.getElementById("accountConfirmPassword").addEventListener("input",event=>{setAccountFieldError("accountConfirmPassword","accountConfirmPasswordError",event.target.value===document.getElementById("accountPassword").value?"":"Passwords do not match.");clearProvisioningStatus()});
+document.getElementById("accountRole").addEventListener("change",event=>{setAccountFieldError("accountRole","accountRoleError",event.target.value?"":"Select an operations role.");clearProvisioningStatus()});
+document.getElementById("accountForm").addEventListener("submit",async event=>{
+  event.preventDefault();if(accountSubmitting||!validateAccountForm())return;accountSubmitting=true;
+  const button=document.getElementById("accountSubmit"),status=document.getElementById("accountStatus"),originalText=button.textContent;
+  button.disabled=true;button.textContent="Creating account…";button.setAttribute("aria-busy","true");status.textContent="";status.className="form-status";
+  const payload={display_name:document.getElementById("accountName").value.trim(),email:document.getElementById("accountEmail").value.trim(),password:document.getElementById("accountPassword").value,role:document.getElementById("accountRole").value};
+  try{
+    const result=await api("/api/v1/admin/accounts",{method:"POST",body:JSON.stringify(payload)});
+    status.textContent=`${result.message}: ${result.account.display_name} (${result.account.email}), role ${result.account.role}.`;
+    status.classList.add("success");event.target.reset();
+    ["accountName","accountEmail","accountPassword","accountConfirmPassword","accountRole"].forEach(id=>{const errorId=id==="accountName"?"accountNameError":id==="accountEmail"?"accountEmailError":id==="accountPassword"?"accountPasswordError":id==="accountConfirmPassword"?"accountConfirmPasswordError":"accountRoleError";setAccountFieldError(id,errorId,"")});
+    document.querySelectorAll("[data-password-toggle]").forEach(toggle=>{const input=document.getElementById(toggle.dataset.passwordToggle);input.type="password";toggle.textContent="Show";toggle.setAttribute("aria-label",`Show ${input.id==="accountPassword"?"password":"confirmation password"}`)});
+  }catch(error){
+    status.textContent=error.message;status.classList.add("error");
+    if(error.status===409)setAccountFieldError("accountEmail","accountEmailError",error.message);
+  }finally{accountSubmitting=false;button.disabled=false;button.textContent=originalText;button.removeAttribute("aria-busy")}
+});
+document.getElementById("logoutButton").onclick=async()=>{try{await api("/api/v1/auth/logout",{method:"POST"})}catch(error){toast(error.message)}csrfToken="";applicationStarted=false;dashboardPollingEnabled=false;currentUser=null;showAuthGate("You have signed out.");initializeAuthentication()};
+function setPage(page){const allowedRoles=PAGE_ROLE_ACCESS[page];if(allowedRoles&&currentUser&&!allowedRoles.some(role=>currentUser.roles.includes(role)))return;if(page!=="carematch")carematchRequestId++;document.querySelectorAll(".page").forEach(e=>e.classList.toggle("active",e.id===page));document.querySelectorAll(".nav-item").forEach(e=>e.classList.toggle("active",e.dataset.page===page));document.getElementById("pageTitle").textContent=titles[page][0];document.getElementById("pageSubtitle").textContent=titles[page][1];document.getElementById("sidebar").classList.remove("open");if(page==="overview")initMap("mainMap");if(page==="ambulances")initMap("ambulanceMap");if(page==="intelligence")initMap("intelligenceMap");if(page==="passport")initPassportMap();if(page==="carematch"){const id=document.getElementById("carematchIncident").value;if(id)loadHospitalMatches(id);else{clearCarematchMap();document.getElementById("carematchLocationHelp").textContent="Select an incident to show its saved location and search nearby facilities.";document.getElementById("hospitalGrid").innerHTML=""}}if(page==="analytics"){if(currentUser?.roles?.includes("analyst")&&!currentUser.roles.some(role=>["administrator","dispatcher","responder"].includes(role)))loadAnalystAnalytics();else renderAnalytics()}}
 document.querySelectorAll(".nav-item").forEach(b=>b.onclick=()=>setPage(b.dataset.page));document.querySelectorAll("[data-page-link]").forEach(b=>b.onclick=()=>setPage(b.dataset.pageLink));document.getElementById("menuButton").onclick=()=>document.getElementById("sidebar").classList.toggle("open");
 function openModal(id){document.getElementById(id).classList.add("open")}function closeModal(id){document.getElementById(id).classList.remove("open")}
 document.querySelectorAll("[data-close-modal]").forEach(b=>b.onclick=()=>closeModal("incidentModal"));document.getElementById("newIncidentTop").onclick=()=>openModal("incidentModal");document.getElementById("createIncidentButton").onclick=()=>openModal("incidentModal");
-async function loadDashboard(){try{dashboard=await api("/api/dashboard-data");renderMetrics();renderRecent();renderTable();renderActivity();renderHospitals();renderAmbulances();renderTimelineOptions();renderAnalytics();initMap("mainMap")}catch(e){toast(e.message)}}
+async function loadDashboard(){
+  if(!currentUser?.roles?.some(role=>OPERATIONS_ROLES.includes(role)))return;
+  const errorBox=document.getElementById("dashboardError"),errorMessage=document.getElementById("dashboardErrorMessage");
+  if(!dashboard)document.getElementById("metricGrid").innerHTML='<p class="muted">Loading current dashboard data…</p>';
+  try{
+    dashboard=await api("/api/dashboard-data");errorBox.hidden=true;dashboardPollingEnabled=true;applicationStarted=Boolean(currentUser);
+    renderMetrics();renderRecent();renderTable();renderActivity();renderHospitals();renderAmbulances();renderTimelineOptions();renderAnalytics();initMap("mainMap");
+  }catch(error){
+    if(error.status===0||error.status===403||error.status>=500){dashboardPollingEnabled=false;if(error.status===0)applicationStarted=false}
+    errorMessage.textContent=dashboard?`Dashboard refresh failed; the displayed records may be stale. ${error.message}`:`Dashboard data is unavailable. ${error.message}`;
+    errorBox.hidden=false;toast(error.message);
+  }
+}
+document.getElementById("retryDashboard").onclick=()=>{dashboardPollingEnabled=true;loadDashboard()};
 function renderMetrics(){
   const i=dashboard.incidents||[],m=dashboard.metrics||{},cards=[
     ["Total incidents",i.length,"Recorded"],
@@ -321,7 +455,7 @@ async function loadHospitalMatches(id){
     help.textContent=error.status>=500||error.message.toLowerCase().includes("timed out")
       ?`OpenStreetMap discovery is temporarily unavailable: ${error.message}. Retry shortly. The incident position is still shown.`
       :`Facility discovery failed: ${error.message}`;
-    grid.innerHTML='<p class="muted">No facility results are available. Retry the search after checking the data source connection.</p>';
+    grid.innerHTML='<p class="muted">No facility results are available. Use “Discover nearby facilities” above to retry. No facilities are inferred or substituted.</p>';
   }
 }
 async function selectHospitalForIncident(id,hospitalId){
@@ -330,7 +464,38 @@ async function selectHospitalForIncident(id,hospitalId){
     await loadDashboard();toast("Hospital selected locally");
   }catch(e){toast(e.message)}
 }
-function renderAnalytics(){if(!window.Chart||!dashboard)return;const i=dashboard.incidents||[],statuses=["Pending Verification","Verified","Response Assigned","Resolved"],counts=statuses.map(s=>i.filter(x=>x.status===s).length),roads={},metrics=dashboard.metrics||{},available=metrics.available_ambulances||0,facilities=metrics.registered_facilities||0,mapRecords=i.filter(x=>validCoordinates(x.latitude,x.longitude)).length;i.forEach(x=>{const r=x.road_name||"Unknown";roads[r]=(roads[r]||0)+1});analyticsMetrics.innerHTML=[["Incidents",i.length,"database records"],["Resolved",counts[3],"completed"],["Active",i.length-counts[3],"open"],["Available ambulances",available,"fresh authenticated GPS + availability"],["Registered facilities",facilities,"persisted real facility records"],["Map records",mapRecords,"valid saved positions"]].map(x=>`<article class="metric-card"><span>${x[0]}</span><strong>${x[1]}</strong><small>${x[2]}</small></article>`).join("");charts?.forEach(c=>c.destroy());charts=[];const c1=document.getElementById("statusChart"),c2=document.getElementById("roadChart"),c3=document.getElementById("coverageChart");if(c1)charts.push(new Chart(c1,{type:"doughnut",data:{labels:statuses,datasets:[{data:counts,backgroundColor:["#b7791f","#237a57","#0e7490","#687789"]}]},options:{plugins:{legend:{position:"bottom"}},cutout:"65%"}}));if(c2)charts.push(new Chart(c2,{type:"bar",data:{labels:Object.keys(roads),datasets:[{label:"Incidents",data:Object.values(roads),backgroundColor:"#0e7490"}]},options:{plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,ticks:{precision:0}}}}}));if(c3)charts.push(new Chart(c3,{type:"bar",data:{labels:["Incidents","Available ambulances","Facilities"],datasets:[{data:[i.length,available,facilities],backgroundColor:["#c93636","#237a57","#0e7490"]}]},options:{indexAxis:"y",plugins:{legend:{display:false}},scales:{x:{beginAtZero:true,ticks:{precision:0}}}}}))}
+async function loadAnalystAnalytics(){
+  const errorBox=document.getElementById("analyticsError"),metricsElement=document.getElementById("analyticsMetrics");
+  metricsElement.innerHTML="";charts?.forEach(chart=>chart.destroy());charts=[];
+  try{
+    const data=await api("/api/analytics/overview"),value=key=>Number.isFinite(data[key])?data[key]:"Not reported";
+    errorBox.hidden=true;document.getElementById("roadAnalyticsPanel").hidden=true;
+    metricsElement.innerHTML=[
+      ["Incidents",value("total_incidents"),"database records"],
+      ["Registered facilities",value("hospitals"),"persisted facility records"],
+      ["Available ambulances",value("available_ambulances"),"verified operational resources"],
+      ["Registered ambulance resources",value("registered_ambulance_resources"),"database records"],
+      ["Connected resources",value("connected_ambulances"),"recent authenticated telemetry"],
+      ["Offline resources",value("offline_ambulances"),"not currently connected"],
+    ].map(card=>`<article class="metric-card"><span>${esc(card[0])}</span><strong>${esc(card[1])}</strong><small>${esc(card[2])}</small></article>`).join("");
+    if(window.Chart){
+      const statuses=data.statuses||[];
+      charts.push(new Chart(document.getElementById("statusChart"),{type:"doughnut",data:{labels:statuses.map(item=>item.status),datasets:[{data:statuses.map(item=>item.count),backgroundColor:["#b7791f","#237a57","#0e7490","#687789"]}]},options:{plugins:{legend:{position:"bottom"}},cutout:"65%"}}));
+    }
+  }catch(error){metricsElement.innerHTML="";errorBox.textContent=`Analytics data is unavailable. ${error.message}`;errorBox.hidden=false}
+}
+function renderAnalytics(){
+  document.getElementById("roadAnalyticsPanel").hidden=false;document.getElementById("analyticsError").hidden=true;
+  if(!window.Chart||!dashboard)return;
+  const i=dashboard.incidents||[],statuses=["Pending Verification","Verified","Response Assigned","Resolved"],counts=statuses.map(s=>i.filter(x=>x.status===s).length),roads={},metrics=dashboard.metrics||{},available=metrics.available_ambulances||0,facilities=metrics.registered_facilities||0,mapRecords=i.filter(x=>validCoordinates(x.latitude,x.longitude)).length;
+  i.forEach(x=>{const r=x.road_name||"Unknown";roads[r]=(roads[r]||0)+1});
+  analyticsMetrics.innerHTML=[["Incidents",i.length,"database records"],["Resolved",counts[3],"completed"],["Active",i.length-counts[3],"open"],["Available ambulances",available,"fresh authenticated GPS + availability"],["Registered facilities",facilities,"persisted real facility records"],["Map records",mapRecords,"valid saved positions"]].map(x=>`<article class="metric-card"><span>${x[0]}</span><strong>${x[1]}</strong><small>${x[2]}</small></article>`).join("");
+  charts?.forEach(c=>c.destroy());charts=[];
+  const c1=document.getElementById("statusChart"),c2=document.getElementById("roadChart"),c3=document.getElementById("coverageChart");
+  if(c1)charts.push(new Chart(c1,{type:"doughnut",data:{labels:statuses,datasets:[{data:counts,backgroundColor:["#b7791f","#237a57","#0e7490","#687789"]}]},options:{plugins:{legend:{position:"bottom"}},cutout:"65%"}}));
+  if(c2)charts.push(new Chart(c2,{type:"bar",data:{labels:Object.keys(roads),datasets:[{label:"Incidents",data:Object.values(roads),backgroundColor:"#0e7490"}]},options:{plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,ticks:{precision:0}}}}}));
+  if(c3)charts.push(new Chart(c3,{type:"bar",data:{labels:["Incidents","Available ambulances","Facilities"],datasets:[{data:[i.length,available,facilities],backgroundColor:["#c93636","#237a57","#0e7490"]}]},options:{indexAxis:"y",plugins:{legend:{display:false}},scales:{x:{beginAtZero:true,ticks:{precision:0}}}}}))
+}
 assignAmbulance.onclick=async()=>{
   const incidentId=ambulanceIncident.value,ambulanceId=ambulanceSelect.value;
   if(!incidentId||!ambulanceId)return toast("Select an incident and available ambulance");
@@ -358,4 +523,4 @@ async function acknowledgeNotification(incidentId){
   }catch(e){toast(e.message)}
 }
 initializeAuthentication();
-setInterval(loadDashboard,15000);
+setInterval(()=>{if(applicationStarted&&dashboardPollingEnabled&&currentUser?.roles?.some(role=>OPERATIONS_ROLES.includes(role)))loadDashboard()},15000);

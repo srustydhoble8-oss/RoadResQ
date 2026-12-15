@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from functools import wraps
@@ -9,7 +10,7 @@ from sqlalchemy import select
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from backend.models import AuditLog, AuthenticationSession, Role, User, UserRole
-from backend.limits import limiter
+from backend.rate_limit import limiter
 from backend.orm import SessionLocal
 
 
@@ -20,6 +21,8 @@ SESSION_DURATION = timedelta(hours=8)
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 ROLE_RULES = {
+    "admin_accounts.account_roles": {"administrator"},
+    "admin_accounts.create_account": {"administrator"},
     "dashboard": {"administrator", "dispatcher", "responder"},
     "v1_incidents": {"administrator", "dispatcher", "responder"},
     "create_incident": {"administrator", "dispatcher", "responder"},
@@ -160,7 +163,9 @@ def login():
     if not _anonymous_csrf_matches():
         return jsonify(error="Valid X-CSRF-Token header required"), 403
 
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="A JSON object payload is required"), 400
     email = str(data.get("email", "")).strip().lower()
     password = data.get("password")
     if not email or not isinstance(password, str):
@@ -239,4 +244,14 @@ def logout():
 def create_password_hash(password):
     if not isinstance(password, str) or len(password) < 12:
         raise ValueError("Password must contain at least 12 characters.")
+    if len(password) > 128:
+        raise ValueError("Password must contain no more than 128 characters.")
+    character_classes = (
+        bool(re.search(r"[a-z]", password)),
+        bool(re.search(r"[A-Z]", password)),
+        bool(re.search(r"[0-9]", password)),
+        bool(re.search(r"[^A-Za-z0-9]", password)),
+    )
+    if sum(character_classes) < 3:
+        raise ValueError("Password must include at least three of: lowercase, uppercase, number, or symbol.")
     return generate_password_hash(password, method="scrypt")

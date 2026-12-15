@@ -11,14 +11,14 @@
   <section class="auth-card" aria-labelledby="authHeading">
     <div class="brand-mark">R</div>
     <h1 id="authHeading">Sign in to RoadResQ</h1>
-    <p>Access is limited to authorized operations users.</p>
+    <p>Sign-in is available to accounts provisioned by an authorized RoadResQ administrator.</p>
     <form id="loginForm" class="form-grid">
       <div class="field span-2"><label for="loginEmail">Email</label><input id="loginEmail" type="email" autocomplete="username" required></div>
       <div class="field span-2"><label for="loginPassword">Password</label><input id="loginPassword" type="password" autocomplete="current-password" required></div>
-      <div class="span-2"><button class="primary-button" type="submit">Sign in</button></div>
-      <p class="span-2 auth-error" id="authError" role="alert"></p>
+      <div class="span-2"><button class="primary-button" id="loginSubmit" type="submit">Sign in</button></div>
+      <p class="span-2 auth-error" id="authError" role="alert" aria-live="polite"></p>
     </form>
-    <p class="muted">An administrator account must be provisioned by an authorized operator.</p>
+    <p class="muted">Account creation is restricted to authorized operations administrators. Contact your administrator if you need access. For initial local setup when no administrator exists, an authorized operator must run <code>python -m backend.create_admin</code> from the project root.</p>
   </section>
 </div>
 <aside class="sidebar" id="sidebar">
@@ -40,7 +40,12 @@
 <div class="app-shell">
   <header class="topbar"><button class="menu-button" id="menuButton">☰</button><div><h1 id="pageTitle">Operations Overview</h1><p id="pageSubtitle">Coordination view</p></div><div class="top-actions"><span class="system-status"><i></i>System operational</span><button class="icon-button" id="newIncidentTop">＋ New incident</button><button class="avatar" id="logoutButton" aria-label="Sign out">DR</button></div></header>
   <main class="content">
+    <div class="notice role-access-notice" id="roleAccessNotice" role="status" hidden></div>
     <section class="page active" id="overview">
+      <div class="notice api-error" id="dashboardError" role="alert" aria-live="polite" hidden>
+        <span id="dashboardErrorMessage"></span>
+        <button class="secondary-button" id="retryDashboard" type="button">Retry dashboard data</button>
+      </div>
       <div class="metric-grid" id="metricGrid"></div>
       <article class="panel emergency-panel"><div class="panel-header"><div><h2>Emergency assistance</h2><p>User-initiated official emergency services; RoadResQ is not connected</p></div><span class="tag">No automatic calls</span></div><div class="emergency-actions"><a href="tel:112" class="danger-button">Call 112</a><a href="tel:1033" class="secondary-button">Call 1033</a><a href="tel:108" class="secondary-button">Call 108</a></div></article>
       <div class="dashboard-grid">
@@ -97,7 +102,14 @@
     <section class="page" id="timeline"><article class="panel"><div class="panel-header"><div><h2>Rescue timeline</h2></div><select id="timelineIncident"><option value="">Select incident</option></select></div><div id="timelineFeed" class="timeline-feed"></div></article></section>
     <section class="page" id="intelligence"><div class="dashboard-grid"><article class="panel"><div class="panel-header"><h2>Corridor coverage</h2></div><div id="intelligenceMap" class="map"></div></article><article class="panel"><div class="panel-header"><h2>Coverage indicators</h2></div><canvas id="coverageChart"></canvas></article></div></section>
     <section class="page" id="hardware"><div class="dashboard-grid"><article class="panel"><div class="panel-header"><h2>Hardware-ready devices</h2></div><form id="deviceForm" class="form-grid"><div class="field span-2"><label>Device ID</label><input id="deviceId" required placeholder="RR-DEVICE-001"></div><div class="field span-2"><label>Device name</label><input id="deviceName" required></div><div class="span-2"><button class="primary-button">Register device</button></div></form><div id="deviceList" class="resource-list"></div></article><article class="panel"><div class="panel-header"><h2>Software detection simulator</h2></div><div class="form-grid"><div class="field"><label>Acceleration</label><input id="acceleration" type="number" value="18"></div><div class="field"><label>Rotation</label><input id="rotation" type="number" value="125"></div><div class="field span-2"><label>Speed change</label><input id="speedChange" type="number" value="40"></div><div class="span-2"><button class="warning-button" id="runSimulation">Run illustrative simulation</button></div></div><div id="simulationResult" class="simulation-result"></div></article></div></section>
-    <section class="page" id="analytics"><div class="metric-grid" id="analyticsMetrics"></div><div class="dashboard-grid"><article class="panel"><div class="panel-header"><h2>Incidents by status</h2></div><canvas id="statusChart"></canvas></article><article class="panel"><div class="panel-header"><h2>Incidents by highway</h2></div><canvas id="roadChart"></canvas></article></div></section>
+    <section class="page" id="analytics">
+      <div class="notice api-error" id="analyticsError" role="alert" aria-live="polite" hidden></div>
+      <div class="metric-grid" id="analyticsMetrics"></div>
+      <div class="dashboard-grid">
+        <article class="panel"><div class="panel-header"><h2>Incidents by status</h2></div><canvas id="statusChart"></canvas></article>
+        <article class="panel" id="roadAnalyticsPanel"><div class="panel-header"><h2>Incidents by highway</h2></div><canvas id="roadChart"></canvas></article>
+      </div>
+    </section>
     <section class="page" id="settings">
       <article class="panel settings-panel">
         <div class="panel-header"><h2>System settings</h2></div>
@@ -106,6 +118,50 @@
         <div class="settings-row"><div><strong>Hospital availability</strong><p>Live verified facility telemetry</p></div><span class="tag neutral">Not connected</span></div>
         <div class="settings-row"><div><strong>Ambulance tracking</strong><p>Authenticated partner GPS updates</p></div><span class="tag neutral" id="partnerNetworkStatus">Not connected</span></div>
         <div class="notice">RoadResQ does not contact emergency services or real hospitals. Facility presence comes from OpenStreetMap and clinical capability remains unknown unless independently verified.</div>
+      </article>
+      <article class="panel account-provisioning" id="accountProvisioningPanel" hidden>
+        <div class="panel-header"><div><h2>Create an operations account</h2><p>Restricted to authorized administrators</p></div></div>
+        <div class="notice">Only administrators can provision accounts and assign roles. New users can sign in as soon as the account is created.</div>
+        <form id="accountForm" class="form-grid" novalidate>
+          <div class="field">
+            <label for="accountName">Full name</label>
+            <input id="accountName" name="display_name" autocomplete="name" maxlength="160" required aria-describedby="accountNameError">
+            <span class="field-error" id="accountNameError" aria-live="polite"></span>
+          </div>
+          <div class="field">
+            <label for="accountEmail">Email address</label>
+            <input id="accountEmail" name="email" type="email" autocomplete="email" maxlength="320" required aria-describedby="accountEmailError">
+            <span class="field-error" id="accountEmailError" aria-live="polite"></span>
+          </div>
+          <div class="field">
+            <label for="accountPassword">Password</label>
+            <div class="password-control">
+              <input id="accountPassword" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required aria-describedby="accountPasswordHint accountPasswordError">
+              <button class="secondary-button password-toggle" type="button" data-password-toggle="accountPassword" aria-label="Show password">Show</button>
+            </div>
+            <small class="field-hint" id="accountPasswordHint">12–128 characters; include at least three of lowercase, uppercase, number, or symbol.</small>
+            <span class="field-error" id="accountPasswordError" aria-live="polite"></span>
+          </div>
+          <div class="field">
+            <label for="accountConfirmPassword">Confirm password</label>
+            <div class="password-control">
+              <input id="accountConfirmPassword" name="confirm_password" type="password" autocomplete="new-password" maxlength="128" required aria-describedby="accountConfirmPasswordError">
+              <button class="secondary-button password-toggle" type="button" data-password-toggle="accountConfirmPassword" aria-label="Show password">Show</button>
+            </div>
+            <span class="field-error" id="accountConfirmPasswordError" aria-live="polite"></span>
+          </div>
+          <div class="field span-2">
+            <label for="accountRole">Operations role</label>
+            <select id="accountRole" name="role" required aria-describedby="accountRoleError">
+              <option value="">Loading available roles…</option>
+            </select>
+            <span class="field-error" id="accountRoleError" aria-live="polite"></span>
+          </div>
+          <div class="span-2">
+            <button class="primary-button" id="accountSubmit" type="submit">Create account</button>
+            <p class="form-status" id="accountStatus" role="status" aria-live="polite"></p>
+          </div>
+        </form>
       </article>
     </section>
   </main>

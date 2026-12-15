@@ -46,6 +46,12 @@ OPENAPI_SPEC = {
         "/api/v1/auth/logout": {
             "post": {"security": [{"sessionCookie": [], "csrfToken": []}], "summary": "Revoke the current session", "responses": {"200": {"description": "Signed out"}}}
         },
+        "/api/v1/admin/account-roles": {
+            "get": {"security": [{"sessionCookie": []}], "summary": "List roles an administrator may assign", "responses": {"200": {"description": "Available roles"}, "401": {"description": "Authentication required"}, "403": {"description": "Administrator role required"}}}
+        },
+        "/api/v1/admin/accounts": {
+            "post": {"security": [{"sessionCookie": [], "csrfToken": []}], "summary": "Create an account as an administrator", "requestBody": {"required": True, "content": {"application/json": {"schema": {"type": "object", "required": ["display_name", "email", "password", "role"], "properties": {"display_name": {"type": "string", "maxLength": 160}, "email": {"type": "string", "format": "email", "maxLength": 320}, "password": {"type": "string", "minLength": 12, "maxLength": 128}, "role": {"type": "string"}}}}}}, "responses": {"201": {"description": "Account created"}, "400": {"description": "Invalid account details"}, "401": {"description": "Authentication required"}, "403": {"description": "Administrator role required"}, "409": {"description": "Email already exists"}}}
+        },
         "/api/v1/dashboard": {
             "get": {"summary": "Read dashboard data for authorized operations roles", "responses": {"200": {"description": "Dashboard records"}}}
         },
@@ -75,6 +81,14 @@ OPENAPI_SPEC = {
         },
         "/api/v1/ambulances/nearby": {
             "get": {"summary": "Find authenticated partner resources near coordinates", "responses": {"200": {"description": "Current partner resources"}}}
+        },
+        "/api/v1/ambulances/{ambulance_id}/status": {
+            "parameters": [{"name": "ambulance_id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+            "patch": {"security": [{"sessionCookie": [], "csrfToken": []}], "summary": "Update an ambulance status", "responses": {"200": {"description": "Status updated"}, "400": {"description": "Invalid status"}, "401": {"description": "Authentication required"}, "403": {"description": "Insufficient role"}, "404": {"description": "Ambulance not found"}}},
+        },
+        "/api/v1/incidents/{id}/hospital-selection": {
+            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+            "post": {"security": [{"sessionCookie": [], "csrfToken": []}], "summary": "Record a local hospital candidate selection", "responses": {"200": {"description": "Selection recorded"}, "404": {"description": "Incident or hospital not found"}}},
         },
         "/api/v1/analytics/overview": {
             "get": {"summary": "Read authorized analytics overview", "responses": {"200": {"description": "Database-derived metrics"}}}
