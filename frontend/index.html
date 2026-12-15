@@ -63,23 +63,28 @@
 
     <section class="page" id="passport">
       <div class="passport-layout">
-        <article class="panel"><div class="panel-header"><div><h2>Rescue Passport</h2><p>Structured incident and location record</p></div><span id="passportStatus" class="tag">No incident selected</span></div>
+        <article class="panel"><div class="panel-header"><div><h2>Rescue Passport</h2><p>Structured incident and location record</p></div><div class="passport-actions print-hidden"><span id="passportStatus" class="tag">No incident selected</span><button class="secondary-button" id="sharePassport" type="button" disabled>Copy summary</button><button class="secondary-button" id="printPassport" type="button" disabled>Print / Save PDF</button><button class="secondary-button" id="newPassport" type="button">New passport</button></div></div>
           <form id="incidentForm" class="form-grid">
-            <div class="field"><label>Reporter name</label><input id="reporterName" required placeholder="Name or Unknown"></div>
-            <div class="field"><label>Road / highway</label><input id="roadName" value="NH-44 (Nagpur–Hyderabad Corridor)" required></div>
-            <div class="field"><label>Travel direction</label><select id="travelDirection"><option value="">Select direction</option><option>Nagpur-bound</option><option>Hyderabad-bound</option><option>North</option><option>South</option></select></div>
-            <div class="field"><label>Carriageway</label><select id="carriageway"><option>Left-side carriageway</option><option>Right-side carriageway</option><option>Service road access</option><option>Unknown</option></select></div>
-            <div class="field"><label>Kilometre marker</label><input id="kilometreMarker" placeholder="e.g. KM 125"></div>
-            <div class="field"><label>Nearby landmark</label><input id="landmark" placeholder="Toll plaza, bridge or town"></div>
-            <div class="field"><label>Safe access point</label><input id="accessPoint" placeholder="Exit, gate or lay-by"></div>
-            <div class="field"><label>People reportedly involved</label><input id="peopleCount" type="number" min="0"></div>
-            <div class="field span-2"><label>Incident description</label><textarea id="incidentDescription" required placeholder="Vehicle type, blocked lane or non-clinical observations"></textarea></div>
-            <div class="field span-2"><label>Additional location notes</label><textarea id="locationNotes"></textarea></div>
-            <div class="location-actions span-2"><button type="button" class="secondary-button" id="detectLocation">◎ Detect my location</button><button type="button" class="secondary-button" id="clearLocation">× Clear location</button><span id="locationStatus" class="location-status">No location captured</span></div>
-            <div class="span-2"><button type="submit" class="danger-button" id="createPassportButton">Create Rescue Passport</button></div>
+            <div class="field"><label for="reporterName">Reporter name</label><input id="reporterName" required maxlength="160" placeholder="Name or Unknown"></div>
+            <div class="field"><label for="roadName">Road / highway</label><input id="roadName" maxlength="160" placeholder="Not recorded"></div>
+            <div class="field"><label for="travelDirection">Travel direction</label><select id="travelDirection"><option value="">Not recorded</option><option>Nagpur-bound</option><option>Hyderabad-bound</option><option>North</option><option>South</option></select></div>
+            <div class="field"><label for="carriageway">Carriageway</label><select id="carriageway"><option>Unknown</option><option>Left-side carriageway</option><option>Right-side carriageway</option><option>Service road access</option></select></div>
+            <div class="field"><label for="kilometreMarker">Kilometre marker</label><input id="kilometreMarker" maxlength="80" placeholder="Not recorded"></div>
+            <div class="field"><label for="landmark">Nearby landmark</label><input id="landmark" maxlength="500" placeholder="Not recorded"></div>
+            <div class="field"><label for="accessPoint">Safe access point</label><input id="accessPoint" maxlength="500" placeholder="Not recorded"></div>
+            <div class="field"><label for="peopleCount">People reportedly involved</label><input id="peopleCount" type="number" min="0" step="1"></div>
+            <div class="field span-2"><label for="incidentDescription">Incident description</label><textarea id="incidentDescription" required maxlength="5000" placeholder="Vehicle type, blocked lane or non-clinical observations"></textarea></div>
+            <div class="field span-2"><label for="locationNotes">Additional location notes</label><textarea id="locationNotes" maxlength="2000"></textarea></div>
+            <div class="location-actions span-2 print-hidden"><button type="button" class="secondary-button" id="detectLocation">◎ Detect my location</button><button type="button" class="secondary-button" id="clearLocation">× Clear location</button><span id="locationStatus" class="location-status" role="status" aria-live="polite">No location captured</span></div>
+            <div class="field"><label for="passportLatitude">Latitude</label><input id="passportLatitude" type="number" min="-90" max="90" step="any" inputmode="decimal" placeholder="Select GPS or map location"></div>
+            <div class="field"><label for="passportLongitude">Longitude</label><input id="passportLongitude" type="number" min="-180" max="180" step="any" inputmode="decimal" placeholder="Select GPS or map location"></div>
+            <div class="location-actions span-2 print-hidden"><button type="button" class="secondary-button" id="applyManualCoordinates">Use manual coordinates</button><button type="button" class="secondary-button" id="savePassportLocation">Save location correction</button></div>
+            <div class="span-2 print-hidden"><button type="submit" class="danger-button" id="createPassportButton">Create Rescue Passport</button></div>
           </form>
+          <div id="selectedPassport" class="passport-summary" aria-live="polite"><p class="muted">Select an incident or create a new Rescue Passport. No location is assumed.</p></div>
+          <div id="shareSummaryFallback" class="share-summary print-hidden" hidden><label for="shareSummaryText">Copy this non-identifying summary manually</label><textarea id="shareSummaryText" readonly rows="6"></textarea></div>
         </article>
-        <article class="panel"><div class="panel-header"><div><h2>Location map</h2><p>Manually adjust the map pin if needed</p></div></div><div id="passportMap" class="map"></div><div id="selectedPassport" class="passport-summary"></div></article>
+        <article class="panel"><div class="panel-header"><div><h2>Location map</h2><p>Select a point to stage a manual correction; save it explicitly.</p></div></div><div id="passportMap" class="map" role="application" aria-label="Choose a manual incident location"></div></article>
       </div>
     </section>
 
@@ -166,7 +171,7 @@
     </section>
   </main>
 </div>
-<div class="modal-backdrop" id="incidentModal"><article class="modal"><div class="modal-header"><div><h2>Create incident</h2></div><button class="close-button" data-close-modal>×</button></div><form id="quickIncidentForm" class="form-grid"><div class="field"><label>Reporter name</label><input id="quickName" required></div><div class="field"><label>Road / highway</label><input id="quickRoad" value="NH-44"></div><div class="field span-2"><label>Description</label><textarea id="quickDescription" required></textarea></div><div class="span-2 modal-actions"><button type="button" class="secondary-button" data-close-modal>Cancel</button><button class="primary-button">Create incident</button></div></form></article></div>
+<div class="modal-backdrop" id="incidentModal"><article class="modal"><div class="modal-header"><div><h2>Create incident</h2></div><button class="close-button" data-close-modal aria-label="Close">×</button></div><form id="quickIncidentForm" class="form-grid"><div class="field"><label for="quickName">Reporter name</label><input id="quickName" required maxlength="160"></div><div class="field"><label for="quickRoad">Road / highway</label><input id="quickRoad" maxlength="160" placeholder="Not recorded"></div><div class="field span-2"><label for="quickDescription">Description</label><textarea id="quickDescription" required maxlength="5000"></textarea></div><div class="span-2 modal-actions"><button type="button" class="secondary-button" data-close-modal>Cancel</button><button class="primary-button">Create incident</button></div></form></article></div>
 <div class="modal-backdrop" id="simulationModal"><article class="modal confirmation-modal"><div class="warning-icon">!</div><h2>Potential incident detected</h2><p id="simulationReason"></p><p class="muted">Illustrative event. Confirm before creating a pending record.</p><div class="modal-actions"><button class="secondary-button" id="cancelSimulation">Cancel false alarm</button><button class="danger-button" id="confirmSimulation">Confirm pending event</button></div></article></div>
 <div class="toast" id="toast"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script><script src="/static/script.js"></script>

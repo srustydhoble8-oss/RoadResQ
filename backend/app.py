@@ -14,10 +14,13 @@ from alembic import command
 from alembic.config import Config
 BASE_DIR=Path(__file__).resolve().parent
 sys.path.append(str(BASE_DIR.parent))
-from flask import Flask,request,jsonify,send_from_directory
+from flask import Flask,g,request,jsonify,send_from_directory
+from sqlalchemy import select
 from backend.auth import install_auth
 from backend.account_provisioning import admin_blueprint
-from backend.database import initialize_database,get_connection,get_ranked_hospitals,get_incident_by_id,update_incident_location_fields,verify_incident_location,log_event
+from backend.database import initialize_database,get_connection,get_ranked_hospitals,get_incident_by_id,log_event
+from backend.models import AuditLog,Incident,IncidentLocation,IncidentStatusHistory,IncidentVerification,ResponseLog,User
+from backend.orm import SessionLocal
 from detection.detection_logic import detect_potential_crash
 from backend.rate_limit import limiter
 from backend.openapi import OPENAPI_SPEC
@@ -60,11 +63,122 @@ def validate_api_write_payload():
 app.register_blueprint(admin_blueprint)
 
 def valid_coordinate_pair(latitude,longitude):
+    if isinstance(latitude,bool) or isinstance(longitude,bool):
+        return False
     try:
         latitude=float(latitude);longitude=float(longitude)
     except (TypeError,ValueError):
         return False
     return math.isfinite(latitude) and math.isfinite(longitude) and -90<=latitude<=90 and -180<=longitude<=180
+
+LOCATION_SOURCE_ALIASES={
+    "browser_gps":"browser_gps",
+    "browser geolocation":"browser_gps",
+    "manual_map":"manual_map",
+    "manual map selection":"manual_map",
+    "manual_coordinates":"manual_coordinates",
+    "user entered":"manual_coordinates",
+    "gps or manual map pin":"unknown",
+    "simulated":"simulated",
+    "not_captured":"not_captured",
+    "not captured":"not_captured",
+    "cleared":"cleared",
+    "user cleared location":"cleared",
+    "unknown":"unknown",
+}
+LOCATION_VERIFICATION_STATUSES={
+    "Pending Verification",
+    "Verified",
+    "Rejected",
+    "Requires Correction",
+}
+
+def normalize_location_source(value,has_coordinates):
+    if value is None or value=="":
+        return "manual_coordinates" if has_coordinates else "not_captured"
+    if not isinstance(value,str):
+        return None
+    source=LOCATION_SOURCE_ALIASES.get(value.strip().lower())
+    if source is None:
+        return None
+    if source in {"browser_gps","manual_map","manual_coordinates"} and not has_coordinates:
+        return None
+    if source in {"not_captured","cleared"} and has_coordinates:
+        return None
+    return source
+
+def current_verification_status(db,incident):
+    latest=db.scalar(
+        select(IncidentVerification)
+        .where(IncidentVerification.incident_id==incident.id)
+        .order_by(IncidentVerification.id.desc())
+        .limit(1)
+    )
+    if latest:
+        return latest.verification_status
+    return "Verified" if incident.location_verified or incident.status=="Verified" else "Pending Verification"
+
+def record_location_verification(db,incident,verification_status,notes,actor_id):
+    current=current_verification_status(db,incident)
+    transitions={
+        "Pending Verification":LOCATION_VERIFICATION_STATUSES,
+        "Verified":{"Verified","Pending Verification","Rejected","Requires Correction"},
+        "Rejected":{"Rejected","Pending Verification"},
+        "Requires Correction":{"Requires Correction","Pending Verification","Rejected"},
+    }
+    if verification_status not in transitions[current]:
+        return f"Cannot change location verification from {current} to {verification_status}"
+    if verification_status=="Verified" and not valid_coordinate_pair(incident.latitude,incident.longitude):
+        return "Cannot verify a location without valid saved coordinates"
+    if verification_status in {"Rejected","Requires Correction"} and not notes:
+        return f"Notes are required when marking a location {verification_status.lower()}"
+
+    previous_incident_status=incident.status
+    incident.location_verified=verification_status=="Verified"
+    if incident.status in {"Pending Verification","Verified"}:
+        incident.status="Verified" if verification_status=="Verified" else "Pending Verification"
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
+    incident.updated_at=now
+    db.add(
+        IncidentVerification(
+            incident_id=incident.id,
+            verification_status=verification_status,
+            verifier_id=actor_id,
+            verified_at=now,
+            notes=notes or None,
+        )
+    )
+    db.add(
+        AuditLog(
+            actor_id=actor_id,
+            action="incident_location_verification_changed",
+            entity_type="incident",
+            entity_id=str(incident.id),
+            details_json=json.dumps({"verification_status":verification_status}),
+        )
+    )
+    if incident.status!=previous_incident_status:
+        db.add(
+            IncidentStatusHistory(
+                incident_id=incident.id,
+                status=incident.status,
+                changed_at=now,
+                changed_by=actor_id,
+                reason=f"Location verification changed to {verification_status}.",
+            )
+        )
+    db.add(
+        ResponseLog(
+            incident_id=incident.id,
+            event=f"Location verification changed to {verification_status}",
+            timestamp=now.isoformat(),
+            source="Authorized user",
+        )
+    )
+    return None
+
+def format_timestamp(value):
+    return value.isoformat() if isinstance(value,datetime) else value
 
 def fetch_overpass_data(query):
     request_data=urllib.parse.urlencode({"data":query}).encode("utf-8")
@@ -153,40 +267,101 @@ def dashboard():
 
 @app.route("/api/incidents",methods=["POST"])
 def create_incident():
-    d=request.get_json(silent=True) or {};name=str(d.get("user_name","")).strip();desc=str(d.get("description","")).strip()
-    if not name or not desc:return jsonify(error="Name and description are required"),400
-    lat=d.get("latitude");lon=d.get("longitude")
+    d=request.get_json(silent=True) or {}
+    name=d.get("user_name");desc=d.get("description")
+    if not isinstance(name,str) or not name.strip() or not isinstance(desc,str) or not desc.strip():
+        return jsonify(error="Name and description are required"),400
+    name=name.strip();desc=desc.strip()
+    if len(name)>160 or len(desc)>5000:
+        return jsonify(error="Name must be at most 160 characters and description at most 5000 characters"),400
+    raw_lat=d.get("latitude");raw_lon=d.get("longitude")
     try:
-        lat=None if lat is None else float(lat);lon=None if lon is None else float(lon)
+        if isinstance(raw_lat,bool) or isinstance(raw_lon,bool):raise ValueError
+        lat=None if raw_lat is None else float(raw_lat);lon=None if raw_lon is None else float(raw_lon)
         if (lat is None)!=(lon is None):raise ValueError
         if lat is not None and not valid_coordinate_pair(lat,lon):return jsonify(error="Invalid coordinates"),400
     except (TypeError,ValueError):return jsonify(error="Invalid or incomplete GPS coordinates"),400
+    location_source=normalize_location_source(d.get("location_source"),lat is not None)
+    if location_source is None:
+        return jsonify(error="location_source must accurately identify GPS, manual, simulated, or uncaptured location data"),400
     accuracy=d.get("gps_accuracy")
+    if isinstance(accuracy,bool):
+        return jsonify(error="GPS accuracy must be a finite non-negative number"),400
     try:
         accuracy=None if accuracy is None else float(accuracy)
         if accuracy is not None and (not math.isfinite(accuracy) or accuracy<0):return jsonify(error="GPS accuracy must be a finite non-negative number"),400
     except (TypeError,ValueError):return jsonify(error="GPS accuracy must be numeric"),400
-    c=get_connection();cur=c.execute("""
-        INSERT INTO incidents(
-            user_name,description,road_name,direction,travel_direction,carriageway,
-            landmark,kilometre_marker,access_point,latitude,longitude,gps_accuracy,
-            location_source,people_count,additional_location_notes,source
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    """,(
-        name,desc,str(d.get("road_name","Unknown")).strip(),
-        str(d.get("direction","Unknown")).strip(),
-        str(d.get("travel_direction",d.get("direction","Unknown"))).strip(),
-        str(d.get("carriageway","Unknown")).strip(),str(d.get("landmark","")).strip(),
-        str(d.get("kilometre_marker","")).strip(),str(d.get("access_point","")).strip(),
-        lat,lon,accuracy,str(d.get("location_source","User entered")).strip(),
-        d.get("people_count"),str(d.get("additional_location_notes","")).strip(),
-        str(d.get("source","Web application")).strip()
-    ))
-    id=cur.lastrowid;c.commit();c.close()
-    log_event(id,"Incident created","System")
-    if lat is not None:
-        log_event(id,"GPS or manual location captured","User")
-    log_event(id,"Rescue Passport generated","System")
+    if accuracy is not None and location_source!="browser_gps":
+        return jsonify(error="GPS accuracy may only be supplied for a browser GPS location"),400
+    people_count=d.get("people_count")
+    if people_count in ("",None):
+        people_count=None
+    elif isinstance(people_count,bool) or not isinstance(people_count,int) or people_count<0:
+        return jsonify(error="people_count must be a non-negative integer"),400
+    created_at=datetime.now(timezone.utc).replace(tzinfo=None)
+    with SessionLocal.begin() as db:
+        incident=Incident(
+            user_name=name,
+            description=desc,
+            road_name=str(d.get("road_name") or "Unknown").strip(),
+            direction=str(d.get("direction") or d.get("travel_direction") or "Unknown").strip(),
+            travel_direction=str(d.get("travel_direction") or d.get("direction") or "Unknown").strip(),
+            carriageway=str(d.get("carriageway") or "Unknown").strip(),
+            landmark=str(d.get("landmark") or "").strip(),
+            kilometre_marker=str(d.get("kilometre_marker") or "").strip(),
+            access_point=str(d.get("access_point") or "").strip(),
+            latitude=lat,
+            longitude=lon,
+            gps_accuracy=accuracy,
+            location_source=location_source,
+            location_verified=False,
+            status="Pending Verification",
+            people_count=people_count,
+            additional_location_notes=str(d.get("additional_location_notes") or "").strip(),
+            source=str(d.get("source") or "Web application").strip(),
+            created_at=created_at,
+            updated_at=created_at,
+        )
+        db.add(incident)
+        db.flush()
+        db.add(
+            IncidentVerification(
+                incident_id=incident.id,
+                verification_status="Pending Verification",
+                notes="Incident created; location is awaiting verification.",
+            )
+        )
+        db.add(
+            IncidentStatusHistory(
+                incident_id=incident.id,
+                status="Pending Verification",
+                changed_by=g.current_user["id"],
+                reason="Incident created.",
+            )
+        )
+        db.add(
+            AuditLog(
+                actor_id=g.current_user["id"],
+                action="incident_created",
+                entity_type="incident",
+                entity_id=str(incident.id),
+                details_json=json.dumps({"location_source":location_source}),
+            )
+        )
+        db.add(ResponseLog(incident_id=incident.id,event="Incident created",timestamp=created_at.isoformat(),source="Authorized user"))
+        if lat is not None:
+            db.add(
+                IncidentLocation(
+                    incident_id=incident.id,
+                    latitude=lat,
+                    longitude=lon,
+                    accuracy=accuracy,
+                    source=location_source,
+                    recorded_by=g.current_user["id"],
+                )
+            )
+            db.add(ResponseLog(incident_id=incident.id,event="Incident location captured",timestamp=created_at.isoformat(),source=location_source))
+        id=incident.id
     return jsonify(message="Rescue Passport created",incident_id=id),201
 
 @app.route("/api/incidents/<int:id>")
@@ -195,23 +370,79 @@ def incident_detail(id):
 
 @app.route("/api/incidents/<int:id>",methods=["PATCH"])
 def update_incident(id):
-    if not get_incident_by_id(id):return jsonify(error="Incident not found"),404
     d=request.get_json(silent=True) or {}
-    allowed={"user_name","description","road_name","direction","travel_direction","carriageway","landmark","kilometre_marker","access_point","people_count","additional_location_notes"}
-    fields={k:v for k,v in d.items() if k in allowed}
+    allowed={"user_name","description"}
+    unknown=set(d)-allowed
+    if unknown:return jsonify(error="Location and incident-detail corrections must use their dedicated fields"),400
+    fields={}
+    for field,max_length in (("user_name",160),("description",5000)):
+        if field in d:
+            if not isinstance(d[field],str) or not d[field].strip() or len(d[field].strip())>max_length:
+                return jsonify(error=f"{field} must be non-empty text of at most {max_length} characters"),400
+            fields[field]=d[field].strip()
     if not fields:return jsonify(error="No valid incident fields supplied"),400
-    c=get_connection()
-    cols={r[1] for r in c.execute("PRAGMA table_info(incidents)").fetchall()}
-    fields={k:v for k,v in fields.items() if k in cols}
-    c.execute(f"UPDATE incidents SET {', '.join(k+'=?' for k in fields)} WHERE id=?",list(fields.values())+[id])
-    c.commit();c.close()
-    log_event(id,"Incident details updated","Authorized user")
+    with SessionLocal.begin() as db:
+        incident=db.get(Incident,id)
+        if incident is None:return jsonify(error="Incident not found"),404
+        for field,value in fields.items():setattr(incident,field,value)
+        incident.updated_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        db.add(
+            AuditLog(
+                actor_id=g.current_user["id"],
+                action="incident_details_updated",
+                entity_type="incident",
+                entity_id=str(id),
+                details_json=json.dumps({"changed_fields":sorted(fields)}),
+            )
+        )
+        db.add(ResponseLog(incident_id=id,event="Incident details updated",timestamp=datetime_now(),source="Authorized user"))
     return jsonify(message="Incident updated",incident=get_incident_by_id(id))
 
 @app.route("/api/incidents/<int:id>/passport")
 def passport(id):
     i=get_incident_by_id(id)
     if not i:return jsonify(error="Incident not found"),404
+    with SessionLocal() as db:
+        verification_rows=db.execute(
+            select(IncidentVerification,User.display_name)
+            .outerjoin(User,User.id==IncidentVerification.verifier_id)
+            .where(IncidentVerification.incident_id==id)
+            .order_by(IncidentVerification.id.desc())
+            .limit(50)
+        ).all()
+        location_rows=db.scalars(
+            select(IncidentLocation)
+            .where(IncidentLocation.incident_id==id)
+            .order_by(IncidentLocation.id.desc())
+            .limit(50)
+        ).all()
+        current_status=(
+            verification_rows[0][0].verification_status
+            if verification_rows
+            else ("Verified" if i.get("location_verified") or i.get("status")=="Verified" else "Pending Verification")
+        )
+        i["verification_status"]=current_status
+        i["verification_history"]=[
+            {
+                "status":row.verification_status,
+                "verified_at":format_timestamp(row.verified_at),
+                "verifier_id":row.verifier_id,
+                "verifier_name":verifier_name,
+                "notes":row.notes,
+            }
+            for row,verifier_name in verification_rows
+        ]
+        i["location_history"]=[
+            {
+                "latitude":row.latitude,
+                "longitude":row.longitude,
+                "gps_accuracy":row.accuracy,
+                "source":row.source,
+                "captured_at":format_timestamp(row.captured_at),
+                "recorded_by":row.recorded_by,
+            }
+            for row in location_rows
+        ]
     result=generate_rescue_passport(i)
     c=get_connection()
     hospital=c.execute("SELECT id,name,capability,availability FROM hospitals WHERE id=?",(i.get("assigned_hospital_id"),)).fetchone() if i.get("assigned_hospital_id") else None
@@ -224,12 +455,16 @@ def passport(id):
 
 @app.route("/api/incidents/<int:id>/location",methods=["PATCH"])
 def location(id):
-    if not get_incident_by_id(id):return jsonify(error="Incident not found"),404
-    d=request.get_json(silent=True) or {};allowed={"road_name","travel_direction","direction","carriageway","kilometre_marker","landmark","access_point","gps_accuracy","location_source","people_count","additional_location_notes","latitude","longitude"}
-    fields={k:v for k,v in d.items() if k in allowed}
+    d=request.get_json(silent=True) or {}
+    allowed={"road_name","travel_direction","direction","carriageway","kilometre_marker","landmark","access_point","gps_accuracy","location_source","people_count","additional_location_notes","latitude","longitude"}
+    unknown=set(d)-allowed
+    if unknown:return jsonify(error=f"Unsupported location fields: {', '.join(sorted(unknown))}"),400
+    fields=dict(d)
     if ("latitude" in fields)!=("longitude" in fields):
         return jsonify(error="GPS updates must include both latitude and longitude"),400
     if "gps_accuracy" in fields and fields["gps_accuracy"] is not None:
+        if isinstance(fields["gps_accuracy"],bool):
+            return jsonify(error="GPS accuracy must be a finite non-negative number"),400
         try:
             fields["gps_accuracy"]=float(fields["gps_accuracy"])
             if not math.isfinite(fields["gps_accuracy"]) or fields["gps_accuracy"]<0:return jsonify(error="GPS accuracy must be a finite non-negative number"),400
@@ -238,36 +473,139 @@ def location(id):
     if "latitude" in fields or "longitude" in fields:
         lat=fields.get("latitude");lon=fields.get("longitude")
         try:
+            if isinstance(lat,bool) or isinstance(lon,bool):raise ValueError
             lat=None if lat is None else float(lat);lon=None if lon is None else float(lon)
             if (lat is None)!=(lon is None):return jsonify(error="GPS coordinates must include both latitude and longitude"),400
             if lat is not None and not valid_coordinate_pair(lat,lon):return jsonify(error="Invalid coordinates"),400
             if "latitude" in fields:fields["latitude"]=lat
             if "longitude" in fields:fields["longitude"]=lon
         except (TypeError,ValueError):return jsonify(error="Invalid GPS coordinates"),400
-    if not update_incident_location_fields(id,fields):return jsonify(error="No valid location fields supplied"),400
-    saved_incident=get_incident_by_id(id)
-    if "latitude" in fields and "longitude" in fields and valid_coordinate_pair(saved_incident.get("latitude"),saved_incident.get("longitude")):
-        log_event(id,"GPS or manual location captured","User")
-    else:
-        log_event(id,"Location details captured","User")
+    text_fields={"road_name":160,"travel_direction":80,"carriageway":80,"kilometre_marker":80,"landmark":500,"access_point":500,"additional_location_notes":2000}
+    for field,max_length in text_fields.items():
+        if field in fields:
+            if not isinstance(fields[field],str):return jsonify(error=f"{field} must be text"),400
+            fields[field]=fields[field].strip()
+            if len(fields[field])>max_length:return jsonify(error=f"{field} must be {max_length} characters or fewer"),400
+    if "people_count" in fields and fields["people_count"] is not None:
+        if isinstance(fields["people_count"],bool) or not isinstance(fields["people_count"],int) or fields["people_count"]<0:
+            return jsonify(error="people_count must be a non-negative integer"),400
+
+    with SessionLocal.begin() as db:
+        incident=db.get(Incident,id)
+        if incident is None:return jsonify(error="Incident not found"),404
+        candidate_lat=fields.get("latitude",incident.latitude)
+        candidate_lon=fields.get("longitude",incident.longitude)
+        has_coordinates=valid_coordinate_pair(candidate_lat,candidate_lon)
+        if (candidate_lat is not None or candidate_lon is not None) and not has_coordinates:
+            return jsonify(error="Correct the saved location with a complete, valid coordinate pair"),400
+        coordinate_changed=("latitude" in fields or "longitude" in fields) and (
+            candidate_lat!=incident.latitude or candidate_lon!=incident.longitude
+        )
+        requested_source=fields.get("location_source")
+        source_was_supplied="location_source" in d
+        if requested_source is None and coordinate_changed:
+            requested_source="cleared" if candidate_lat is None and candidate_lon is None else "manual_coordinates"
+        elif requested_source is None:
+            requested_source=incident.location_source or "unknown"
+        normalized_source=normalize_location_source(
+            requested_source,
+            has_coordinates,
+        )
+        if normalized_source is None:
+            return jsonify(error="location_source does not match the saved coordinate state"),400
+        fields["location_source"]=normalized_source
+        if coordinate_changed and "gps_accuracy" not in fields:
+            fields["gps_accuracy"]=None
+        if source_was_supplied and normalized_source!="browser_gps" and "gps_accuracy" not in d:
+            fields["gps_accuracy"]=None
+        if "gps_accuracy" in fields and fields["gps_accuracy"] is not None and normalized_source!="browser_gps":
+            return jsonify(error="GPS accuracy may only be supplied for a browser GPS location"),400
+        changed_fields=[]
+        for field,value in fields.items():
+            if getattr(incident,field)!=value:
+                setattr(incident,field,value)
+                changed_fields.append(field)
+        if not changed_fields:
+            return jsonify(message="Location is unchanged",incident=get_incident_by_id(id))
+
+        now=datetime.now(timezone.utc).replace(tzinfo=None)
+        incident.updated_at=now
+        db.add(
+            IncidentLocation(
+                incident_id=id,
+                latitude=incident.latitude,
+                longitude=incident.longitude,
+                accuracy=incident.gps_accuracy,
+                source=incident.location_source or "unknown",
+                captured_at=now,
+                recorded_by=g.current_user["id"],
+            )
+        )
+        verification=current_verification_status(db,incident)
+        if verification!="Pending Verification":
+            incident.location_verified=False
+            if incident.status=="Verified":incident.status="Pending Verification"
+            db.add(
+                IncidentVerification(
+                    incident_id=id,
+                    verification_status="Pending Verification",
+                    verifier_id=g.current_user["id"],
+                    verified_at=now,
+                    notes="Location information changed; verification is required again.",
+                )
+            )
+            if incident.status=="Pending Verification":
+                db.add(
+                    IncidentStatusHistory(
+                        incident_id=id,
+                        status="Pending Verification",
+                        changed_at=now,
+                        changed_by=g.current_user["id"],
+                        reason="Location information changed; verification is required again.",
+                    )
+                )
+        db.add(
+            AuditLog(
+                actor_id=g.current_user["id"],
+                action="incident_location_updated",
+                entity_type="incident",
+                entity_id=str(id),
+                details_json=json.dumps({"changed_fields":sorted(changed_fields),"location_source":incident.location_source}),
+            )
+        )
+        db.add(
+            ResponseLog(
+                incident_id=id,
+                event="Incident location information updated",
+                timestamp=now.isoformat(),
+                source="Authorized user",
+            )
+        )
     return jsonify(message="Location updated",incident=get_incident_by_id(id))
 
 @app.route("/api/incidents/<int:id>/verify-location",methods=["POST"])
 def verify_location(id):
-    incident=get_incident_by_id(id)
-    if not incident:return jsonify(error="Incident not found"),404
     d=request.get_json(silent=True) or {}
-    value=d.get("verified",True)
-    if not isinstance(value,bool):return jsonify(error="verified must be a boolean"),400
-    verified=value
-    if verified and not valid_coordinate_pair(incident.get("latitude"),incident.get("longitude")):
-        return jsonify(error="Cannot verify a location without valid saved coordinates"),400
-    next_status="Verified" if verified else ("Pending Verification" if incident.get("status")=="Verified" else incident.get("status"))
-    c=get_connection()
-    c.execute("UPDATE incidents SET location_verified=?,status=? WHERE id=?",(1 if verified else 0,next_status,id))
-    c.commit();c.close()
-    log_event(id,"Location verified" if verified else "Location verification removed","Authorized user")
-    return jsonify(passport=generate_rescue_passport(get_incident_by_id(id)))
+    if "verification_status" in d and "verified" in d:
+        return jsonify(error="Supply verification_status or verified, not both"),400
+    if "verification_status" in d:
+        next_status=d["verification_status"]
+    elif "verified" in d and isinstance(d["verified"],bool):
+        next_status="Verified" if d["verified"] else "Pending Verification"
+    else:
+        return jsonify(error="A boolean verified value or verification_status is required"),400
+    if next_status not in LOCATION_VERIFICATION_STATUSES:
+        return jsonify(error="Invalid location verification status"),400
+    notes=d.get("notes","")
+    if not isinstance(notes,str) or len(notes)>1000:
+        return jsonify(error="Verification notes must be 1000 characters or fewer"),400
+    notes=notes.strip()
+    with SessionLocal.begin() as db:
+        incident=db.get(Incident,id)
+        if incident is None:return jsonify(error="Incident not found"),404
+        error=record_location_verification(db,incident,next_status,notes,g.current_user["id"])
+        if error:return jsonify(error=error),409 if error.startswith("Cannot change") else 400
+    return jsonify(passport=passport(id).get_json())
 
 @app.route("/api/incidents/<int:id>/timeline")
 def timeline(id):
@@ -278,6 +616,17 @@ def timeline(id):
 def status(id):
     d=request.get_json(silent=True) or {};allowed={"Pending Verification","Verified","Response Assigned","Resolved"}
     if d.get("status") not in allowed:return jsonify(error="Invalid incident status"),400
+    if d["status"] in {"Pending Verification","Verified"}:
+        notes=d.get("notes","")
+        if not isinstance(notes,str) or len(notes)>1000:
+            return jsonify(error="Verification notes must be 1000 characters or fewer"),400
+        with SessionLocal.begin() as db:
+            incident=db.get(Incident,id)
+            if incident is None:return jsonify(error="Incident not found"),404
+            error=record_location_verification(db,incident,d["status"],notes.strip(),g.current_user["id"])
+            if error:return jsonify(error=error),409 if error.startswith("Cannot change") else 400
+            current_status=incident.status
+        return jsonify(status=current_status,verification_status=d["status"])
     c=get_connection();r=c.execute("UPDATE incidents SET status=? WHERE id=?",(d["status"],id));c.commit();c.close()
     if r.rowcount==0:return jsonify(error="Incident not found"),404
     if d["status"]=="Resolved":

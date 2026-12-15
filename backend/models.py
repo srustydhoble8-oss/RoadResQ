@@ -37,6 +37,11 @@ class Incident(Base):
     hospital_ack: Mapped[str | None] = mapped_column(String)
     status: Mapped[str | None] = mapped_column(String)
     created_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        server_default=func.current_timestamp(),
+        onupdate=func.current_timestamp(),
+    )
     travel_direction: Mapped[str | None] = mapped_column(String)
     kilometre_marker: Mapped[str | None] = mapped_column(String)
     access_point: Mapped[str | None] = mapped_column(String)

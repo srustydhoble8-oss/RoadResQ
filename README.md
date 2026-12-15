@@ -76,6 +76,37 @@ verification, and audit entities are ORM-mapped. Legacy request handlers still
 use the SQLite adapter and are being migrated in later phases; PostgreSQL is
 not yet a supported runtime database.
 
+## Rescue Passport and location verification
+
+The authorized Rescue Passport endpoint is
+`GET /api/v1/incidents/<id>/passport`. It returns incident timestamps, saved
+location details, source and GPS accuracy separately from verification,
+location history, verification decisions, and the existing response summary.
+Reporter name and description are available only through the existing
+operations-role authorization; the browser's copy-summary action deliberately
+omits both.
+
+Capture a browser GPS position, select a point on the Leaflet map, or enter a
+latitude/longitude pair manually. Manual selections are staged and must be
+saved; they are never labelled as GPS. An empty map shows the world extent and
+does not imply an incident location. GPS permission failures leave manual
+selection available. No reverse-geocoding provider is configured, so road and
+landmark details remain explicitly user-entered rather than being silently
+inferred or sent to a third party.
+
+Authorized operations users can mark a location **Pending Verification**,
+**Verified**, **Rejected**, or **Requires Correction**. Verified decisions
+require valid saved coordinates; rejection and correction decisions require
+review notes. Any location edit invalidates an existing verification and
+records a new history entry. The existing boolean `verified` request format is
+retained for API compatibility. Use **Print / Save PDF** to open the browser's
+print dialog and choose “Save as PDF”; copied summaries exclude reporter data.
+
+Alembic revision `0002_incident_updated_at` adds and backfills the incident
+`updated_at` timestamp and installs a SQLite update trigger without deleting
+incident rows. Downgrading removes the trigger but intentionally retains the
+additive timestamp column and values.
+
 ## Demonstration limitations
 
 - Nearby facilities are discovered from OpenStreetMap; clinical capabilities and availability are not verified by OSM presence.
@@ -116,3 +147,7 @@ curl.exe http://127.0.0.1:5000/api/v1/health
 
 The dashboard API requires an authenticated session, so an anonymous request to
 `/api/dashboard-data` is expected to return `401`.
+
+The Rescue Passport verification, coordinate validation, history and
+serialization regression tests use isolated temporary SQLite databases. Tests
+do not update `backend/roadresq.db`.

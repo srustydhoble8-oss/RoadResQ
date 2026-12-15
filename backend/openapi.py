@@ -27,6 +27,27 @@ OPENAPI_SPEC = {
                     "location_source": {"type": ["string", "null"]},
                 },
             },
+            "LocationUpdate": {
+                "type": "object",
+                "properties": {
+                    "latitude": {"type": ["number", "null"], "minimum": -90, "maximum": 90},
+                    "longitude": {"type": ["number", "null"], "minimum": -180, "maximum": 180},
+                    "gps_accuracy": {"type": ["number", "null"], "minimum": 0},
+                    "location_source": {
+                        "type": "string",
+                        "enum": ["browser_gps", "manual_map", "manual_coordinates", "simulated", "not_captured", "cleared", "unknown"],
+                    },
+                    "road_name": {"type": "string", "maxLength": 160},
+                    "travel_direction": {"type": "string", "maxLength": 80},
+                    "carriageway": {"type": "string", "maxLength": 80},
+                    "kilometre_marker": {"type": "string", "maxLength": 80},
+                    "landmark": {"type": "string", "maxLength": 500},
+                    "access_point": {"type": "string", "maxLength": 500},
+                    "additional_location_notes": {"type": "string", "maxLength": 2000},
+                    "people_count": {"type": ["integer", "null"], "minimum": 0},
+                },
+                "additionalProperties": False,
+            },
         },
     },
     "security": [{"sessionCookie": []}],
@@ -66,11 +87,42 @@ OPENAPI_SPEC = {
         },
         "/api/v1/incidents/{id}/passport": {
             "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
-            "get": {"summary": "Read a Rescue Passport", "responses": {"200": {"description": "Passport"}}},
+            "get": {"summary": "Read an authorized Rescue Passport with location and verification history", "responses": {"200": {"description": "Passport"}, "401": {"description": "Authentication required"}, "403": {"description": "Operations role required"}, "404": {"description": "Incident not found"}}},
         },
         "/api/v1/incidents/{id}/location": {
             "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
-            "patch": {"security": [{"sessionCookie": [], "csrfToken": []}], "summary": "Save a validated location update", "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Coordinates"}}}}, "responses": {"200": {"description": "Location saved"}}},
+            "patch": {"security": [{"sessionCookie": [], "csrfToken": []}], "summary": "Save a validated location correction and append location history", "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LocationUpdate"}}}}, "responses": {"200": {"description": "Location saved"}, "400": {"description": "Invalid location data"}, "401": {"description": "Authentication required"}, "403": {"description": "Insufficient role or CSRF token"}, "404": {"description": "Incident not found"}}},
+        },
+        "/api/v1/incidents/{id}/verify-location": {
+            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+            "post": {
+                "security": [{"sessionCookie": [], "csrfToken": []}],
+                "summary": "Record an authorized location verification decision",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "verification_status": {"type": "string", "enum": ["Pending Verification", "Verified", "Rejected", "Requires Correction"]},
+                                    "verified": {"type": "boolean", "deprecated": True},
+                                    "notes": {"type": "string", "maxLength": 1000},
+                                },
+                                "additionalProperties": False,
+                            }
+                        }
+                    },
+                },
+                "responses": {
+                    "200": {"description": "Verification decision recorded"},
+                    "400": {"description": "Invalid decision or missing coordinates/notes"},
+                    "401": {"description": "Authentication required"},
+                    "403": {"description": "Insufficient role or CSRF token"},
+                    "404": {"description": "Incident not found"},
+                    "409": {"description": "Invalid verification transition"},
+                },
+            },
         },
         "/api/v1/incidents/{id}/timeline": {
             "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],

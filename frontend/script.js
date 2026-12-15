@@ -1,4 +1,4 @@
-let dashboard=null,selectedLocation=null,passportMap=null,passportMarker=null,pendingSimulation=null,editingIncidentId=null,charts=[],csrfToken="",applicationStarted=false,dashboardPollingEnabled=true,currentUser=null,loginSubmitting=false,accountSubmitting=false;
+let dashboard=null,selectedLocation=null,locationSource="not_captured",locationDirty=false,manualCoordinatesPending=false,passportMap=null,passportMarker=null,pendingSimulation=null,editingIncidentId=null,selectedPassportData=null,charts=[],csrfToken="",applicationStarted=false,dashboardPollingEnabled=true,currentUser=null,loginSubmitting=false,accountSubmitting=false;
 let carematchMap=null,carematchLayers=null,carematchTileLayer=null,carematchResizeObserver=null,carematchRequestId=0,carematchFacilityMarkers=[];
 const API_CONFIG=Object.freeze({baseUrl:window.location.origin,timeoutMs:45000});
 const OPERATIONS_ROLES=["administrator","dispatcher","responder"];
@@ -7,7 +7,7 @@ const titles={overview:["Operations Overview","Coordination view"],incidents:["I
 function esc(v){return v==null?"":String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[c]))}
 function toast(v){const t=document.getElementById("toast");t.textContent=v;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),2600)}
 function cls(s){return s==="Resolved"?"resolved":s==="Verified"?"verified":s==="Response Assigned"?"assigned":"pending"}
-function validCoordinates(latitude,longitude){if(latitude==null||longitude==null)return false;const lat=Number(latitude),lon=Number(longitude);return Number.isFinite(lat)&&Number.isFinite(lon)&&lat>=-90&&lat<=90&&lon>=-180&&lon<=180}
+function validCoordinates(latitude,longitude){if(latitude==null||longitude==null||typeof latitude==="boolean"||typeof longitude==="boolean"||String(latitude).trim()===""||String(longitude).trim()==="")return false;const lat=Number(latitude),lon=Number(longitude);return Number.isFinite(lat)&&Number.isFinite(lon)&&lat>=-90&&lat<=90&&lon>=-180&&lon<=180}
 function apiError(message,status){const error=new Error(message);error.status=status;return error}
 async function api(path,options={}){
   const method=(options.method||"GET").toUpperCase(),headers={"Accept":"application/json",...(options.headers||{})};
@@ -173,26 +173,49 @@ function loc(i){return i.road_name?esc(i.road_name):i.latitude!=null?`${i.latitu
 function renderRecent(){document.getElementById("recentIncidents").innerHTML=(dashboard.incidents||[]).slice(0,6).map(i=>`<tr><td><strong>#${i.id}</strong></td><td>${loc(i)}</td><td>${esc((i.created_at||"").slice(0,16))}</td><td>${i.location_verified?"Verified":"Pending"}</td><td><span class="status ${cls(i.status)}">${esc(i.status)}</span></td><td>${esc(i.hospital_name||"Not assigned")} / ${esc(i.ambulance_code||"Not assigned")}</td></tr>`).join("")||'<tr><td colspan="6">No incidents recorded.</td></tr>'}
 function renderTable(){const q=(document.getElementById("incidentSearch").value||"").toLowerCase(),f=document.getElementById("incidentStatusFilter").value,rows=(dashboard.incidents||[]).filter(i=>(!f||i.status===f)&&(!q||`${i.id} ${i.user_name} ${i.road_name} ${i.description}`.toLowerCase().includes(q)));document.getElementById("incidentTable").innerHTML=rows.map(i=>`<tr><td><strong>#${i.id}</strong></td><td>${esc(i.user_name)}</td><td>${loc(i)}</td><td><span class="status ${cls(i.status)}">${esc(i.status)}</span></td><td>${esc(i.hospital_name||"—")}</td><td>${esc(i.ambulance_code||"—")}</td><td>${esc((i.created_at||"").slice(0,16))}</td><td><button class="text-button" onclick="openIncident(${i.id})">Open</button></td></tr>`).join("")||'<tr><td colspan="8">No matching incidents.</td></tr>'}
 document.getElementById("incidentSearch").oninput=renderTable;document.getElementById("incidentStatusFilter").onchange=renderTable;
+function locationSourceLabel(source){return({browser_gps:"Browser GPS",manual_map:"Manual map selection",manual_coordinates:"Manually entered coordinates",simulated:"Simulated; not a real location",not_captured:"Not captured",cleared:"Location cleared",unknown:"Unknown source"})[source]||"Unknown source"}
+function verificationHistoryMarkup(history){return history.length?`<ol class="verification-history">${history.map(entry=>`<li><strong>${esc(entry.status)}</strong> · ${esc(entry.verified_at||"Timestamp unavailable")} · ${esc(entry.verifier_name||"System / unknown actor")}${entry.notes?`<br>${esc(entry.notes)}`:""}</li>`).join("")}</ol>`:'<p class="muted">No verification history is available.</p>'}
+function locationHistoryMarkup(history){return history.length?`<ol class="location-history">${history.map(entry=>`<li>${validCoordinates(entry.latitude,entry.longitude)?`${Number(entry.latitude).toFixed(6)}, ${Number(entry.longitude).toFixed(6)}`:"No coordinates"} · ${esc(locationSourceLabel(entry.source))} · Accuracy ${entry.gps_accuracy==null?"not available":`${esc(entry.gps_accuracy)} m`} · ${esc(entry.captured_at||"Timestamp unavailable")}</li>`).join("")}</ol>`:'<p class="muted">No saved location changes are available.</p>'}
 async function openIncident(id){
   try{
     editingIncidentId=id;
     selectedLocation=null;
     if(passportMarker&&passportMap){passportMap.removeLayer(passportMarker);passportMarker=null}
     const i=await api(`/api/incidents/${id}`),p=await api(`/api/incidents/${id}/passport`);
+    selectedPassportData={incident:i,passport:p};
+    locationSource=i.location_source||"not_captured";locationDirty=false;
     setPage("passport");
-    document.getElementById("passportStatus").textContent=`${p.passport_id} · ${i.status}`;
+    document.getElementById("passportStatus").textContent=`${p.passport_id} · ${p.location.verification_status}`;
     document.getElementById("selectedPassport").innerHTML=
-      `<span class="tag">${p.location_completeness.label}</span>
-       <p><strong>${p.passport_id}</strong></p>
-       <p>GPS: ${validCoordinates(i.latitude,i.longitude)?`${i.latitude}, ${i.longitude}`:"Not captured / invalid"} · Accuracy: ${i.gps_accuracy==null?"Unknown":i.gps_accuracy+" m"}</p>
-       <p>Location source: ${esc(i.location_source||"Unknown")} · Verified: ${i.location_verified?"Yes":"No"}</p>
-       <p>Hospital: ${esc(p.response?.hospital?.name||"Not assigned")} · Ambulance: ${esc(p.response?.ambulance?.code||"Not assigned")}</p>
-       <p>Completeness: ${p.location_completeness.score}%</p>
-       <div class="location-actions">
-         <button class="secondary-button" type="button" onclick="verifyCurrentLocation(${id},true)">Verify location</button>
-         <select id="passportStatusSelect"><option ${i.status==="Pending Verification"?"selected":""}>Pending Verification</option><option ${i.status==="Verified"?"selected":""}>Verified</option><option ${i.status==="Response Assigned"?"selected":""}>Response Assigned</option><option ${i.status==="Resolved"?"selected":""}>Resolved</option></select>
-         <button class="primary-button" type="button" onclick="updateCurrentIncidentStatus(${id})">Update status</button>
-       </div>`;
+      `<span class="tag">${esc(p.location.verification_status)}</span> <span class="tag neutral">${esc(p.location_completeness.label)} · ${p.location_completeness.score}% complete</span>
+       <h2>Rescue Passport ${esc(p.passport_id)}</h2>
+       <dl class="passport-details">
+         <dt>Incident ID</dt><dd>${esc(p.incident_id)}</dd>
+         <dt>Incident timestamp</dt><dd>${esc(p.created_at||"Not recorded")}</dd>
+         <dt>Last updated</dt><dd>${esc(p.updated_at||"Not recorded")}</dd>
+         <dt>Data source</dt><dd>${esc(p.data_source||"Unknown")}</dd>
+         <dt>Reporter</dt><dd>${esc(i.user_name||"Not recorded")}</dd>
+         <dt>Description</dt><dd>${esc(i.description||"Not recorded")}</dd>
+         <dt>Coordinates</dt><dd>${validCoordinates(i.latitude,i.longitude)?`${Number(i.latitude).toFixed(6)}, ${Number(i.longitude).toFixed(6)}`:"Not captured"}</dd>
+         <dt>GPS accuracy</dt><dd>${i.gps_accuracy==null?"Not available":`${esc(i.gps_accuracy)} m`}</dd>
+         <dt>Location source</dt><dd>${esc(locationSourceLabel(p.location.source))}</dd>
+         <dt>Verification status</dt><dd>${esc(p.location.verification_status)}</dd>
+         <dt>Road / direction</dt><dd>${esc(i.road_name||"Not recorded")} · ${esc(i.travel_direction||i.direction||"Not recorded")}</dd>
+         <dt>Carriageway</dt><dd>${esc(i.carriageway||"Not recorded")}</dd>
+         <dt>Kilometre marker</dt><dd>${esc(i.kilometre_marker||"Not recorded")}</dd>
+         <dt>Nearby landmark</dt><dd>${esc(i.landmark||"Not recorded")}</dd>
+         <dt>Access point</dt><dd>${esc(i.access_point||"Not recorded")}</dd>
+       </dl>
+       <div class="verification-controls print-hidden">
+         <div><label for="verificationStatusSelect">Location verification decision</label><select id="verificationStatusSelect">${["Pending Verification","Verified","Rejected","Requires Correction"].map(status=>`<option value="${status}" ${p.location.verification_status===status?"selected":""}>${status}</option>`).join("")}</select></div>
+         <div><label for="verificationNotes">Reviewer notes (required for rejection/correction)</label><textarea id="verificationNotes" maxlength="1000"></textarea></div>
+         <button class="primary-button" id="saveVerification" type="button">Save verification decision</button>
+         <div><label for="passportStatusSelect">Incident status</label><select id="passportStatusSelect">${["Pending Verification","Verified","Response Assigned","Resolved"].map(status=>`<option ${i.status===status?"selected":""}>${status}</option>`).join("")}</select></div>
+         <button class="secondary-button" id="updateIncidentStatus" type="button">Update incident status</button>
+       </div>
+       <h3>Verification history</h3>${verificationHistoryMarkup(p.verification_history||[])}
+       <h3>Location history</h3>${locationHistoryMarkup(p.location_history||[])}
+       <p>Response: ${esc(p.response?.hospital?.name||"No hospital selected")} · ${esc(p.response?.ambulance?.code||"No ambulance assigned")}</p>`;
     document.getElementById("reporterName").value=i.user_name||"";
     document.getElementById("roadName").value=i.road_name||"";
     document.getElementById("travelDirection").value=i.travel_direction||i.direction||"";
@@ -204,16 +227,30 @@ async function openIncident(id){
     document.getElementById("incidentDescription").value=i.description||"";
     document.getElementById("locationNotes").value=i.additional_location_notes||"";
     document.getElementById("createPassportButton").textContent="Update Rescue Passport";
-    if(validCoordinates(i.latitude,i.longitude)){selectedLocation={latitude:i.latitude,longitude:i.longitude,gps_accuracy:i.gps_accuracy};document.getElementById("locationStatus").textContent=`Saved position: ${i.latitude}, ${i.longitude} · accuracy ${i.gps_accuracy==null?"not available":i.gps_accuracy+" m"}`;setTimeout(()=>setPassportMarker(selectedLocation,"Saved incident location"),100)}
-    else{document.getElementById("locationStatus").textContent="No valid position is saved for this incident. Capture GPS or click a map location."}
+    document.getElementById("sharePassport").disabled=false;document.getElementById("printPassport").disabled=false;
+    document.getElementById("saveVerification").onclick=()=>saveLocationVerification(id);
+    document.getElementById("updateIncidentStatus").onclick=()=>updateCurrentIncidentStatus(id);
+    document.getElementById("passportLatitude").value="";document.getElementById("passportLongitude").value="";
+    if(validCoordinates(i.latitude,i.longitude)){
+      selectedLocation={latitude:i.latitude,longitude:i.longitude,gps_accuracy:i.gps_accuracy,location_source:locationSource};
+      document.getElementById("passportLatitude").value=i.latitude;document.getElementById("passportLongitude").value=i.longitude;
+      document.getElementById("locationStatus").textContent=`Saved ${locationSourceLabel(locationSource)} location · accuracy ${i.gps_accuracy==null?"not available":i.gps_accuracy+" m"} · verification ${p.location.verification_status}`;
+      setTimeout(()=>setPassportMarker(selectedLocation,"Saved incident location"),100);
+    }else{
+      document.getElementById("locationStatus").textContent="No valid position is saved. Capture browser GPS or choose/enter a manual position; no default coordinates are used.";
+      if(passportMap)passportMap.fitWorld();
+    }
   }catch(e){toast(e.message)}
 }
 
-async function verifyCurrentLocation(id,verified){
+async function saveLocationVerification(id){
+  const button=document.getElementById("saveVerification"),status=document.getElementById("verificationStatusSelect").value,notes=document.getElementById("verificationNotes").value.trim();
+  button.disabled=true;button.setAttribute("aria-busy","true");
   try{
-    await api(`/api/incidents/${id}/verify-location`,{method:"POST",body:JSON.stringify({verified})});
-    await loadDashboard();await openIncident(id);toast("Location verification updated");
-  }catch(e){toast(e.message)}
+    await api(`/api/incidents/${id}/verify-location`,{method:"POST",body:JSON.stringify({verification_status:status,notes})});
+    await loadDashboard();await openIncident(id);toast(`Location marked ${status}`);
+  }catch(error){toast(error.message)}
+  finally{button.disabled=false;button.removeAttribute("aria-busy")}
 }
 async function updateCurrentIncidentStatus(id){
   try{
@@ -244,44 +281,124 @@ function renderTimelineOptions(){
 }
 document.getElementById("timelineIncident").onchange=async e=>{if(!e.target.value)return document.getElementById("timelineFeed").innerHTML='<p class="muted">Select an incident.</p>';try{const d=await api(`/api/incidents/${e.target.value}/timeline`);document.getElementById("timelineFeed").innerHTML=d.events.map(x=>`<div class="timeline-item"><strong>${esc(x.event)}</strong><p>${esc(x.timestamp)} · ${esc(x.source||"System")}</p></div>`).join("")||'<p class="muted">No timeline events.</p>'}catch(x){toast(x.message)}};
 const maps={};
-function initPassportMap(){if(!window.L)return;if(!passportMap){passportMap=L.map("passportMap").setView([0,0],2);L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"&copy; OpenStreetMap"}).addTo(passportMap);passportMap.on("click",async e=>{selectedLocation={latitude:e.latlng.lat,longitude:e.latlng.lng,gps_accuracy:null};setPassportMarker(selectedLocation,"Manually selected location");document.getElementById("locationStatus").textContent=`Map pin selected: ${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)} · accuracy not available`;await persistLocationForSelectedIncident("Manual map selection")})}setTimeout(()=>passportMap.invalidateSize(),50)}
-async function persistLocationForSelectedIncident(source){
-  if(!editingIncidentId||!selectedLocation)return;
-  try{
-    await api(`/api/incidents/${editingIncidentId}/location`,{method:"PATCH",body:JSON.stringify({...selectedLocation,location_source:source})});
-    await loadDashboard();
-    await openIncident(editingIncidentId);
-    if(document.getElementById("carematch").classList.contains("active")&&document.getElementById("carematchIncident").value===String(editingIncidentId))loadHospitalMatches(editingIncidentId);
-  }catch(error){toast(error.message)}
+function initPassportMap(){
+  if(!window.L)return;
+  if(!passportMap){
+    passportMap=L.map("passportMap");passportMap.fitWorld();
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"&copy; OpenStreetMap"}).addTo(passportMap);
+    passportMap.on("click",event=>{
+      selectedLocation={latitude:event.latlng.lat,longitude:event.latlng.lng,gps_accuracy:null,location_source:"manual_map"};
+      locationSource="manual_map";locationDirty=true;manualCoordinatesPending=false;
+      document.getElementById("passportLatitude").value=event.latlng.lat.toFixed(6);
+      document.getElementById("passportLongitude").value=event.latlng.lng.toFixed(6);
+      setPassportMarker(selectedLocation,"Manual map selection (not GPS)");
+      document.getElementById("locationStatus").textContent=`Manual map selection staged: ${event.latlng.lat.toFixed(6)}, ${event.latlng.lng.toFixed(6)} · accuracy not available. Save the correction explicitly.`;
+    });
+  }
+  setTimeout(()=>passportMap.invalidateSize(),50);
 }
-function setPassportMarker(v,label){if(passportMarker)passportMap.removeLayer(passportMarker);passportMarker=L.marker([v.latitude,v.longitude]).addTo(passportMap).bindPopup(label).openPopup();passportMap.setView([v.latitude,v.longitude],14)}
+async function persistLocationForSelectedIncident(){
+  if(manualCoordinatesPending){toast("Apply and validate the edited coordinates before saving the location correction.");return}
+  if(!selectedLocation||!validCoordinates(selectedLocation.latitude,selectedLocation.longitude)){toast("Capture GPS or choose a valid manual location first.");return}
+  if(!editingIncidentId){document.getElementById("locationStatus").textContent=`${locationSourceLabel(locationSource)} location is staged and will be saved when this new Passport is created.`;return}
+  const button=document.getElementById("savePassportLocation");button.disabled=true;button.setAttribute("aria-busy","true");
+  try{
+    await api(`/api/incidents/${editingIncidentId}/location`,{method:"PATCH",body:JSON.stringify({latitude:selectedLocation.latitude,longitude:selectedLocation.longitude,gps_accuracy:selectedLocation.gps_accuracy,location_source:locationSource})});
+    locationDirty=false;manualCoordinatesPending=false;
+    await loadDashboard();await openIncident(editingIncidentId);
+    toast(`Location correction saved for incident #${editingIncidentId}`);
+  }catch(error){toast(error.message)}
+  finally{button.disabled=false;button.removeAttribute("aria-busy")}
+}
+function setPassportMarker(v,label){
+  if(!passportMap||!validCoordinates(v?.latitude,v?.longitude))return;
+  if(passportMarker)passportMap.removeLayer(passportMarker);
+  passportMarker=L.marker([Number(v.latitude),Number(v.longitude)]).addTo(passportMap).bindPopup(label).openPopup();
+  passportMap.setView([Number(v.latitude),Number(v.longitude)],14);
+}
+document.getElementById("passportLatitude").addEventListener("input",()=>{manualCoordinatesPending=true;document.getElementById("locationStatus").textContent="Manual coordinate fields changed. Choose “Use manual coordinates” to validate and stage them."});
+document.getElementById("passportLongitude").addEventListener("input",()=>{manualCoordinatesPending=true;document.getElementById("locationStatus").textContent="Manual coordinate fields changed. Choose “Use manual coordinates” to validate and stage them."});
+document.getElementById("applyManualCoordinates").onclick=()=>{
+  const latitude=document.getElementById("passportLatitude").value,longitude=document.getElementById("passportLongitude").value;
+  if(!validCoordinates(latitude,longitude)){toast("Enter a complete, finite latitude and longitude within valid ranges.");return}
+  selectedLocation={latitude:Number(latitude),longitude:Number(longitude),gps_accuracy:null,location_source:"manual_coordinates"};
+  locationSource="manual_coordinates";locationDirty=true;manualCoordinatesPending=false;
+  setPassportMarker(selectedLocation,"Manually entered coordinates (not GPS)");
+  document.getElementById("locationStatus").textContent=`Manual coordinates staged: ${selectedLocation.latitude.toFixed(6)}, ${selectedLocation.longitude.toFixed(6)} · accuracy not available. Save the correction explicitly.`;
+};
+document.getElementById("savePassportLocation").onclick=persistLocationForSelectedIncident;
+document.getElementById("newPassport").onclick=()=>{
+  editingIncidentId=null;selectedPassportData=null;selectedLocation=null;locationSource="not_captured";locationDirty=false;manualCoordinatesPending=false;
+  document.getElementById("incidentForm").reset();document.getElementById("createPassportButton").textContent="Create Rescue Passport";
+  document.getElementById("selectedPassport").innerHTML='<p class="muted">New Passport. Capture GPS, enter coordinates, or select a manual map point; no default location is assumed.</p>';
+  document.getElementById("passportStatus").textContent="New passport";document.getElementById("locationStatus").textContent="No location captured";
+  document.getElementById("passportLatitude").value="";document.getElementById("passportLongitude").value="";
+  document.getElementById("sharePassport").disabled=true;document.getElementById("printPassport").disabled=true;
+  document.getElementById("shareSummaryFallback").hidden=true;
+  if(passportMarker&&passportMap)passportMap.removeLayer(passportMarker);passportMarker=null;
+  if(passportMap)passportMap.fitWorld();setPage("passport");
+};
+document.getElementById("printPassport").onclick=()=>{
+  if(!selectedPassportData)return toast("Select or create a Passport before printing.");
+  window.print();
+};
+document.getElementById("sharePassport").onclick=async()=>{
+  if(!selectedPassportData)return toast("Select a Passport before copying its summary.");
+  const {incident,passport}=selectedPassportData,location=passport.location;
+  const summary=[
+    `RoadResQ Rescue Passport ${passport.passport_id}`,
+    `Incident timestamp: ${passport.created_at||"Not recorded"}`,
+    `Location: ${validCoordinates(location.latitude,location.longitude)?`${Number(location.latitude).toFixed(6)}, ${Number(location.longitude).toFixed(6)}`:"Not captured"}`,
+    `Accuracy: ${location.gps_accuracy==null?"Not available":`${location.gps_accuracy} m`}`,
+    `Location source: ${locationSourceLabel(location.source)}`,
+    `Verification: ${location.verification_status}`,
+    `Road: ${incident.road_name||"Not recorded"} · Direction: ${incident.travel_direction||incident.direction||"Not recorded"}`,
+    `Carriageway: ${incident.carriageway||"Not recorded"} · KM: ${incident.kilometre_marker||"Not recorded"}`,
+    `Landmark: ${incident.landmark||"Not recorded"} · Access: ${incident.access_point||"Not recorded"}`,
+    `Last updated: ${passport.updated_at||"Not recorded"}`,
+  ].join("\n");
+  try{
+    if(!navigator.clipboard?.writeText)throw new Error("Clipboard access is unavailable in this browser.");
+    await navigator.clipboard.writeText(summary);document.getElementById("shareSummaryFallback").hidden=true;toast("Non-identifying incident summary copied.");
+  }catch(error){
+    document.getElementById("shareSummaryText").value=summary;document.getElementById("shareSummaryFallback").hidden=false;
+    toast("Clipboard unavailable. A non-identifying summary is displayed for manual copying.");
+  }
+};
 document.getElementById("detectLocation").onclick=()=>{
   if(!navigator.geolocation){document.getElementById("locationStatus").textContent="This browser does not support geolocation. Select a location by clicking the map.";return}
   document.getElementById("locationStatus").textContent="Requesting location permission...";
   navigator.geolocation.getCurrentPosition(async p=>{
-    selectedLocation={latitude:p.coords.latitude,longitude:p.coords.longitude,gps_accuracy:p.coords.accuracy};
+    if(!validCoordinates(p.coords.latitude,p.coords.longitude)||!Number.isFinite(p.coords.accuracy)||p.coords.accuracy<0){document.getElementById("locationStatus").textContent="The browser returned invalid location data. Use the map or enter coordinates manually.";return}
+    selectedLocation={latitude:p.coords.latitude,longitude:p.coords.longitude,gps_accuracy:p.coords.accuracy,location_source:"browser_gps"};
+    locationSource="browser_gps";locationDirty=true;manualCoordinatesPending=false;
+    document.getElementById("passportLatitude").value=p.coords.latitude;document.getElementById("passportLongitude").value=p.coords.longitude;
     setPassportMarker(selectedLocation,"Browser GPS location");
-    document.getElementById("locationStatus").textContent=`GPS captured: ${p.coords.latitude.toFixed(5)}, ${p.coords.longitude.toFixed(5)} · accuracy ${Math.round(p.coords.accuracy)} m`;
-    await persistLocationForSelectedIncident("Browser geolocation");
+    document.getElementById("locationStatus").textContent=`Browser GPS captured: ${p.coords.latitude.toFixed(6)}, ${p.coords.longitude.toFixed(6)} · accuracy ${Math.round(p.coords.accuracy)} m. Save the correction explicitly.`;
   },error=>{
     const message=error.code===1?"Location permission was denied. Allow location access in browser settings or click a position on the map.":error.code===2?"Your device could not determine a location. Check GPS/location services or click a position on the map.":"Location request timed out. Try again or click a position on the map.";
     document.getElementById("locationStatus").textContent=message;
   },{enableHighAccuracy:true,timeout:15000,maximumAge:0});
 };
 document.getElementById("clearLocation").onclick=async()=>{
-  const previousLocation=selectedLocation;
+  const previousLocation=selectedLocation,previousSource=locationSource,previousDirty=locationDirty,previousPending=manualCoordinatesPending;
+  const previousLatitude=document.getElementById("passportLatitude").value,previousLongitude=document.getElementById("passportLongitude").value,previousStatus=document.getElementById("locationStatus").textContent;
   selectedLocation=null;
   if(passportMarker&&passportMap)passportMap.removeLayer(passportMarker);
   passportMarker=null;
-  document.getElementById("locationStatus").textContent="No location captured. Click the map to select one.";
+  locationSource=editingIncidentId?"cleared":"not_captured";locationDirty=true;manualCoordinatesPending=false;
+  document.getElementById("passportLatitude").value="";document.getElementById("passportLongitude").value="";
+  document.getElementById("locationStatus").textContent="Location cleared from this form. Saving the Passport records the correction.";
   if(!editingIncidentId)return;
   try{
-    await api(`/api/incidents/${editingIncidentId}/location`,{method:"PATCH",body:JSON.stringify({latitude:null,longitude:null,gps_accuracy:null,location_source:"User cleared location"})});
-    await loadDashboard();
-    await openIncident(editingIncidentId);
+    await api(`/api/incidents/${editingIncidentId}/location`,{method:"PATCH",body:JSON.stringify({latitude:null,longitude:null,gps_accuracy:null,location_source:"cleared"})});
+    locationDirty=false;await loadDashboard();await openIncident(editingIncidentId);
     toast(`Location cleared for incident #${editingIncidentId}`);
   }catch(error){
-    selectedLocation=previousLocation;
+    selectedLocation=previousLocation;locationSource=previousSource;
+    locationDirty=previousDirty;manualCoordinatesPending=previousPending;
+    document.getElementById("passportLatitude").value=previousLatitude;document.getElementById("passportLongitude").value=previousLongitude;
+    document.getElementById("locationStatus").textContent=previousStatus;
     if(previousLocation&&passportMap)setPassportMarker(previousLocation,"Saved incident location");
     toast(error.message);
   }
@@ -289,27 +406,30 @@ document.getElementById("clearLocation").onclick=async()=>{
 async function submitIncident(p){const r=await api("/api/incidents",{method:"POST",body:JSON.stringify(p)});await loadDashboard();toast(`Rescue Passport created · Incident #${r.incident_id}`);return r}
 document.getElementById("incidentForm").onsubmit=async e=>{
   e.preventDefault();
-  const p={user_name:reporterName.value.trim(),description:incidentDescription.value.trim(),road_name:roadName.value.trim(),direction:travelDirection.value||"Unknown",travel_direction:travelDirection.value||"Unknown",carriageway:carriageway.value,landmark:landmark.value.trim(),kilometre_marker:kilometreMarker.value.trim(),access_point:accessPoint.value.trim(),additional_location_notes:locationNotes.value.trim(),people_count:peopleCount.value?Number(peopleCount.value):null,latitude:selectedLocation?.latitude??null,longitude:selectedLocation?.longitude??null,gps_accuracy:selectedLocation?.gps_accuracy??null,location_source:selectedLocation?"GPS or manual map pin":"User entered"};
+  if(manualCoordinatesPending)return toast("Apply and validate the edited coordinates before saving the Passport.");
+  const p={user_name:reporterName.value.trim(),description:incidentDescription.value.trim(),road_name:roadName.value.trim(),direction:travelDirection.value||"Unknown",travel_direction:travelDirection.value||"Unknown",carriageway:carriageway.value,landmark:landmark.value.trim(),kilometre_marker:kilometreMarker.value.trim(),access_point:accessPoint.value.trim(),additional_location_notes:locationNotes.value.trim(),people_count:peopleCount.value?Number(peopleCount.value):null,latitude:selectedLocation?.latitude??null,longitude:selectedLocation?.longitude??null,gps_accuracy:selectedLocation?.gps_accuracy??null,location_source:locationSource};
+  const locationPayload={road_name:p.road_name||"Unknown",travel_direction:p.travel_direction,carriageway:p.carriageway,landmark:p.landmark,kilometre_marker:p.kilometre_marker,access_point:p.access_point,additional_location_notes:p.additional_location_notes,people_count:p.people_count,latitude:p.latitude,longitude:p.longitude,gps_accuracy:p.gps_accuracy,location_source:p.location_source};
+  const button=document.getElementById("createPassportButton"),originalText=button.textContent;
+  button.disabled=true;button.textContent=editingIncidentId?"Saving Passport…":"Creating Passport…";button.setAttribute("aria-busy","true");
   try{
     if(editingIncidentId){
-      await api(`/api/incidents/${editingIncidentId}`,{method:"PATCH",body:JSON.stringify(p)});
-      await api(`/api/incidents/${editingIncidentId}/location`,{method:"PATCH",body:JSON.stringify(p)});
+      await api(`/api/incidents/${editingIncidentId}`,{method:"PATCH",body:JSON.stringify({user_name:p.user_name,description:p.description})});
+      await api(`/api/incidents/${editingIncidentId}/location`,{method:"PATCH",body:JSON.stringify(locationPayload)});
       toast(`Incident #${editingIncidentId} updated`);
     }else{
-      const r=await submitIncident(p);
-      editingIncidentId=r.incident_id;
-      await api(`/api/incidents/${r.incident_id}/location`,{method:"PATCH",body:JSON.stringify(p)});
+      const result=await submitIncident(p);
+      editingIncidentId=result.incident_id;
     }
-    await loadDashboard();
-    await openIncident(editingIncidentId);
-  }catch(x){toast(x.message)}
+    locationDirty=false;await loadDashboard();await openIncident(editingIncidentId);
+  }catch(error){toast(error.message)}
+  finally{button.disabled=false;button.textContent=originalText;button.removeAttribute("aria-busy")}
 };
-document.getElementById("quickIncidentForm").onsubmit=async e=>{e.preventDefault();try{await submitIncident({user_name:quickName.value.trim(),road_name:quickRoad.value.trim(),description:quickDescription.value.trim(),direction:"Unknown",carriageway:"Unknown",landmark:"",latitude:null,longitude:null});e.target.reset();closeModal("incidentModal")}catch(x){toast(x.message)}};
+document.getElementById("quickIncidentForm").onsubmit=async e=>{e.preventDefault();try{await submitIncident({user_name:quickName.value.trim(),road_name:quickRoad.value.trim()||"Unknown",description:quickDescription.value.trim(),direction:"Unknown",carriageway:"Unknown",landmark:"",latitude:null,longitude:null,location_source:"not_captured"});e.target.reset();closeModal("incidentModal")}catch(x){toast(x.message)}};
 function initMap(id){
   if(!window.L)return;
   const el=document.getElementById(id);if(!el)return;
   if(!maps[id]){
-    const map=L.map(id).setView([0,0],2);
+    const map=L.map(id);map.fitWorld();
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"&copy; OpenStreetMap"}).addTo(map);
     maps[id]={map,layer:L.layerGroup().addTo(map)};
   }
@@ -334,7 +454,7 @@ function initMap(id){
   if(points.length)map.fitBounds(L.latLngBounds(points).pad(.15),{maxZoom:13});
   setTimeout(()=>map.invalidateSize(),50);
 }
-document.getElementById("runSimulation").onclick=async()=>{try{const r=await api("/api/simulate-crash",{method:"POST",body:JSON.stringify({acceleration:Number(acceleration.value),rotation:Number(rotation.value),speed_change:Number(speedChange.value)})});simulationResult.innerHTML=r.alert?`<strong>Potential event detected</strong><p>${esc(r.reason)}</p>`:`<strong>No potential event detected</strong><p>${esc(r.reason)}</p>`;if(r.alert){pendingSimulation=r;simulationReason.textContent=r.reason;openModal("simulationModal")}}catch(e){toast(e.message)}};cancelSimulation.onclick=()=>{pendingSimulation=null;closeModal("simulationModal");toast("False alarm cancelled")};confirmSimulation.onclick=async()=>{if(!pendingSimulation)return;try{await submitIncident({user_name:"Software Detection Simulator",description:`PENDING POTENTIAL EVENT: ${pendingSimulation.reason}`,road_name:"Unknown",direction:"Unknown",carriageway:"Unknown",landmark:"",latitude:null,longitude:null});pendingSimulation=null;closeModal("simulationModal")}catch(e){toast(e.message)}};
+document.getElementById("runSimulation").onclick=async()=>{try{const r=await api("/api/simulate-crash",{method:"POST",body:JSON.stringify({acceleration:Number(acceleration.value),rotation:Number(rotation.value),speed_change:Number(speedChange.value)})});simulationResult.innerHTML=r.alert?`<strong>Potential event detected</strong><p>${esc(r.reason)}</p>`:`<strong>No potential event detected</strong><p>${esc(r.reason)}</p>`;if(r.alert){pendingSimulation=r;simulationReason.textContent=r.reason;openModal("simulationModal")}}catch(e){toast(e.message)}};cancelSimulation.onclick=()=>{pendingSimulation=null;closeModal("simulationModal");toast("False alarm cancelled")};confirmSimulation.onclick=async()=>{if(!pendingSimulation)return;try{await submitIncident({user_name:"Software Detection Simulator",description:`PENDING POTENTIAL EVENT: ${pendingSimulation.reason}`,road_name:"Unknown",direction:"Unknown",carriageway:"Unknown",landmark:"",latitude:null,longitude:null,location_source:"simulated"});pendingSimulation=null;closeModal("simulationModal")}catch(e){toast(e.message)}};
 deviceForm.onsubmit=async e=>{e.preventDefault();try{await api("/api/devices/register",{method:"POST",body:JSON.stringify({device_id:deviceId.value,name:deviceName.value})});toast("Device registered");await loadDevices();e.target.reset()}catch(e){toast(e.message)}};
 async function loadDevices(){try{const d=await api("/api/devices");deviceList.innerHTML=d.map(x=>`<div class="resource-row"><div><strong>${esc(x.device_id)}</strong><span>${esc(x.name)} · ${esc(x.status)}</span></div><span class="tag">${esc(x.last_seen||"Never seen")}</span></div>`).join("")||"<p>No devices registered.</p>"}catch(e){deviceList.innerHTML=`<p>${esc(e.message)}</p>`}}
 refreshHospitals.onclick=async()=>{const id=document.getElementById("carematchIncident").value;if(id)await loadHospitalMatches(id);else{document.getElementById("carematchLocationHelp").textContent="Select an incident to load only that incident's saved position.";clearCarematchMap()}};
