@@ -33,6 +33,8 @@
     <button class="nav-item" data-page="intelligence"><span>⌁</span>Intelligence</button>
     <button class="nav-item" data-page="hardware"><span>⌘</span>Hardware Center</button>
     <button class="nav-item" data-page="analytics"><span>▥</span>Analytics</button>
+    <button class="nav-item" data-page="hospitalPartner"><span>＋</span>Hospital Partner</button>
+    <button class="nav-item" data-page="ambulancePartner"><span>◆</span>Ambulance Partner</button>
     <button class="nav-item" data-page="settings"><span>⚙</span>Settings</button>
   </nav>
   <div class="sidebar-footer"><div class="demo-badge">DEMO ENVIRONMENT</div><p>No real emergency services are connected.</p></div>
@@ -114,6 +116,14 @@
         <article class="panel"><div class="panel-header"><h2>Incidents by status</h2></div><canvas id="statusChart"></canvas></article>
         <article class="panel" id="roadAnalyticsPanel"><div class="panel-header"><h2>Incidents by highway</h2></div><canvas id="roadChart"></canvas></article>
       </div>
+    </section>
+    <section class="page" id="hospitalPartner">
+      <div class="notice">Internal simulation: notifications are locally recorded and are not sent to a real hospital.</div>
+      <article class="panel"><div class="panel-header"><div><h2>Facility notifications</h2><p>Addressed only to linked hospital facilities</p></div><button class="secondary-button" type="button" id="refreshHospitalPartner">Refresh</button></div><div id="hospitalPartnerContent" class="resource-list"><p class="muted">Loading partner workspace…</p></div></article>
+    </section>
+    <section class="page" id="ambulancePartner">
+      <div class="notice">Only authenticated, organization-linked ambulance resources can be updated from this workspace.</div>
+      <article class="panel"><div class="panel-header"><div><h2>Assigned ambulance resources</h2><p>Availability, GPS and response progress</p></div><button class="secondary-button" type="button" id="refreshAmbulancePartner">Refresh</button></div><div id="ambulancePartnerContent" class="resource-list"><p class="muted">Loading partner workspace…</p></div></article>
     </section>
     <section class="page" id="settings">
       <article class="panel settings-panel">

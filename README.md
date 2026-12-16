@@ -70,6 +70,9 @@ fresh database.
   available under `/api/v1/`. Legacy `/api/` paths remain for the current UI.
 - Initial role names are `administrator`, `dispatcher`, `responder`,
   `hospital_partner`, `ambulance_partner`, and `analyst`.
+- Partner accounts are linked to saved hospital or ambulance resources only by
+  administrators: `POST /api/v1/admin/partner-links` with `email`,
+  `organization_name`, `resource_type`, and `resource_id`.
 
 The identity, role, session, incident-location-history, status-history,
 verification, and audit entities are ORM-mapped. Legacy request handlers still

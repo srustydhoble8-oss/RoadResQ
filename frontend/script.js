@@ -2,8 +2,8 @@ let dashboard=null,selectedLocation=null,locationSource="not_captured",locationD
 let carematchMap=null,carematchLayers=null,carematchTileLayer=null,carematchResizeObserver=null,carematchRequestId=0,carematchFacilityMarkers=[];
 const API_CONFIG=Object.freeze({baseUrl:window.location.origin,timeoutMs:45000});
 const OPERATIONS_ROLES=["administrator","dispatcher","responder"];
-const PAGE_ROLE_ACCESS={overview:OPERATIONS_ROLES,incidents:OPERATIONS_ROLES,passport:OPERATIONS_ROLES,carematch:OPERATIONS_ROLES,ambulances:["administrator","dispatcher"],timeline:OPERATIONS_ROLES,intelligence:OPERATIONS_ROLES,hardware:["administrator","responder"],analytics:["administrator","analyst"]};
-const titles={overview:["Operations Overview","Coordination view"],incidents:["Incident Management","Review and manage response records"],passport:["Rescue Passport","Structured location and incident information"],carematch:["CareMatch","Capability and availability intelligence"],ambulances:["Ambulance Coordination","Fleet status and assignment resources"],timeline:["Rescue Timeline","Auditable incident history"],intelligence:["Rescue Intelligence","Illustrative corridor coverage analysis"],hardware:["Hardware & Detection","Device-ready integration and simulation"],analytics:["Reports & Analytics","Database-derived operational metrics"],settings:["Settings","Environment and integration status"]};
+const PAGE_ROLE_ACCESS={overview:OPERATIONS_ROLES,incidents:OPERATIONS_ROLES,passport:OPERATIONS_ROLES,carematch:OPERATIONS_ROLES,ambulances:["administrator","dispatcher"],timeline:OPERATIONS_ROLES,intelligence:OPERATIONS_ROLES,hardware:["administrator","responder"],analytics:["administrator","analyst"],hospitalPartner:["hospital_partner"],ambulancePartner:["ambulance_partner"]};
+const titles={overview:["Operations Overview","Coordination view"],incidents:["Incident Management","Review and manage response records"],passport:["Rescue Passport","Structured location and incident information"],carematch:["CareMatch","Capability and availability intelligence"],ambulances:["Ambulance Coordination","Fleet status and assignment resources"],timeline:["Rescue Timeline","Auditable incident history"],intelligence:["Rescue Intelligence","Illustrative corridor coverage analysis"],hardware:["Hardware & Detection","Device-ready integration and simulation"],analytics:["Reports & Analytics","Database-derived operational metrics"],hospitalPartner:["Hospital Partner","Facility notifications and readiness"],ambulancePartner:["Ambulance Partner","Linked fleet and response progress"],settings:["Settings","Environment and integration status"]};
 function esc(v){return v==null?"":String(v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[c]))}
 function toast(v){const t=document.getElementById("toast");t.textContent=v;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),2600)}
 function cls(s){return s==="Resolved"?"resolved":s==="Verified"?"verified":s==="Response Assigned"?"assigned":"pending"}
@@ -61,11 +61,61 @@ function startApplication(user){
   applicationStarted=true;dashboardPollingEnabled=canViewOperations;document.getElementById("authGate").hidden=true;
   if(canViewOperations)loadDashboard();
   else if(roles.includes("analyst"))setPage("analytics");
+  else if(roles.includes("hospital_partner")){setPage("hospitalPartner");loadHospitalPartner()}
+  else if(roles.includes("ambulance_partner")){setPage("ambulancePartner");loadAmbulancePartner()}
   else{document.getElementById("roleAccessNotice").textContent="Your account is authenticated, but this console has no workspace for its assigned partner role. Contact an authorized administrator.";document.getElementById("roleAccessNotice").hidden=false;setPage("settings")}
   if(isAdministrator||roles.includes("responder"))loadDevices();
   else document.getElementById("deviceList").innerHTML='<p class="muted">Device records are not available for your assigned role.</p>';
 }
 async function refreshCsrfToken(){const data=await api("/api/v1/auth/csrf");if(typeof data.csrf_token!=="string")throw new Error("The authentication service did not return a CSRF token.");csrfToken=data.csrf_token;return csrfToken}
+async function loadHospitalPartner(){
+  const container=document.getElementById("hospitalPartnerContent");
+  try{
+    const data=await api("/api/v1/partners/hospital/dashboard");
+    const notifications=data.notifications||[];
+    container.innerHTML=`<p class="muted">${esc(data.simulation_notice||"Internal simulation only.")}</p>`+(notifications.map(n=>{
+      const actions=n.status==="Prepared"||n.status==="Sent"
+        ?`<button class="primary-button" type="button" onclick="acknowledgePartnerNotification(${n.id})">Acknowledge</button>
+          <button class="secondary-button" type="button" onclick="declinePartnerNotification(${n.id})">Decline</button>`
+        :`<span class="tag">${esc(n.status)}</span>`;
+      return `<article class="resource-row"><div><strong>Incident RRQ-${esc(n.incident_id)}</strong><span>${esc(n.road_name||"Road unknown")} · ${n.incident_latitude!=null&&n.incident_longitude!=null?esc(n.incident_latitude)+", "+esc(n.incident_longitude):"Location unavailable"}</span><span>${esc(n.incident_description||"No incident description")}</span><span>Prepared: ${esc(n.prepared_at||"Unknown")} · Updated: ${esc(n.updated_at||n.acknowledged_at||"Unknown")}</span><span>Readiness: ${esc(n.preparedness||"Unknown")} · ${esc(n.decline_reason||"")}</span></div><div>${actions}</div></article>`;
+    }).join("")||'<p class="muted">No notifications are addressed to your linked facility.</p>');
+  }catch(error){container.innerHTML=`<p class="muted">${esc(error.message)}</p>`}
+}
+async function acknowledgePartnerNotification(id){
+  try{await api(`/api/v1/partners/hospital/notifications/${id}/acknowledge`,{method:"POST",body:JSON.stringify({preparedness:"Ready"})});toast("Notification acknowledged");await loadHospitalPartner()}catch(error){toast(error.message)}
+}
+async function declinePartnerNotification(id){
+  const reason=window.prompt("Reason for declining this notification:");
+  if(!reason||!reason.trim())return;
+  try{await api(`/api/v1/partners/hospital/notifications/${id}/decline`,{method:"POST",body:JSON.stringify({reason:reason.trim()})});toast("Notification declined");await loadHospitalPartner()}catch(error){toast(error.message)}
+}
+async function loadAmbulancePartner(){
+  const container=document.getElementById("ambulancePartnerContent");
+  try{
+    const data=await api("/api/v1/partners/ambulance/dashboard");
+    const ambulances=data.ambulances||[];
+    container.innerHTML=ambulances.map(a=>`<article class="resource-row"><div><strong>${esc(a.code)}</strong><span>Status: ${esc(a.status||"Unknown")} · Availability: ${esc(a.availability_status||"Unknown")}</span><span>Location: ${a.latitude!=null&&a.longitude!=null?esc(a.latitude)+", "+esc(a.longitude):"Not saved"} · Updated: ${esc(a.last_update||"Unknown")}</span></div><div><select id="availability-${a.id}" aria-label="Availability"><option>Available</option><option>Unavailable</option><option>Offline</option><option>Unknown</option></select><button class="secondary-button" type="button" onclick="updatePartnerAvailability(${a.id})">Save</button><button class="secondary-button" type="button" onclick="updatePartnerLocation(${a.id})">Use GPS</button><select id="status-${a.id}" aria-label="Response status"><option>Assigned</option><option>En Route</option><option>At Scene</option><option>Transporting</option><option>At Hospital</option><option>Offline</option><option>Unknown</option></select><button class="secondary-button" type="button" onclick="updatePartnerStatus(${a.id})">Status</button></div></article>`).join("")||(ambulances.length?'<p class="muted">No ambulance resources are linked to your partner account.</p>':'<p class="muted">No ambulance resources are linked to your partner account.</p>');
+    const incidents=(data.incidents||[]);
+    if(incidents.length)container.insertAdjacentHTML("beforeend","<h3>Assigned incidents</h3>"+incidents.map(i=>`<article class="resource-row"><div><strong>RRQ-${esc(i.id)}</strong><span>${esc(i.road_name||"Road unknown")} · ${esc(i.status||"Unknown")}</span><span>${esc(i.description||"")}</span></div></article>`).join(""));
+  }catch(error){container.innerHTML=`<p class="muted">${esc(error.message)}</p>`}
+}
+async function updatePartnerAvailability(id){
+  const status=document.getElementById(`availability-${id}`)?.value;
+  try{await api(`/api/v1/partners/ambulance/${id}/availability`,{method:"PATCH",body:JSON.stringify({availability_status:status})});toast("Availability updated");await loadAmbulancePartner()}catch(error){toast(error.message)}
+}
+async function updatePartnerLocation(id){
+  if(!navigator.geolocation){toast("Browser GPS is unavailable");return}
+  navigator.geolocation.getCurrentPosition(async position=>{
+    try{await api(`/api/v1/partners/ambulance/${id}/location`,{method:"POST",body:JSON.stringify({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy})});toast("GPS location recorded");await loadAmbulancePartner()}catch(error){toast(error.message)}
+  },error=>toast(error.message||"GPS permission was not granted"),{enableHighAccuracy:true,timeout:15000,maximumAge:0});
+}
+async function updatePartnerStatus(id){
+  const status=document.getElementById(`status-${id}`)?.value;
+  try{await api(`/api/v1/partners/ambulance/${id}/status`,{method:"PATCH",body:JSON.stringify({status:status||"Unknown"})});toast("Response status updated");await loadAmbulancePartner()}catch(error){toast(error.message)}
+}
+document.getElementById("refreshHospitalPartner").addEventListener("click",loadHospitalPartner);
+document.getElementById("refreshAmbulancePartner").addEventListener("click",loadAmbulancePartner);
 async function initializeAuthentication(){applicationStarted=false;currentUser=null;try{await refreshCsrfToken();const data=await api("/api/v1/auth/session");if(data.user){startApplication(data.user);return}showAuthGate("")}catch(error){showAuthGate(error.message)}}
 document.getElementById("loginForm").onsubmit=async event=>{
   event.preventDefault();if(loginSubmitting)return;loginSubmitting=true;
