@@ -112,6 +112,12 @@ class ResponseLog(Base):
     event: Mapped[str] = mapped_column(String, nullable=False)
     timestamp: Mapped[str] = mapped_column(String, nullable=False)
     source: Mapped[str | None] = mapped_column(String)
+    event_id: Mapped[int | None] = mapped_column(Integer)
+    previous_status: Mapped[str | None] = mapped_column(String)
+    new_status: Mapped[str | None] = mapped_column(String)
+    responsible_actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    related_resource_type: Mapped[str | None] = mapped_column(String)
+    related_resource_id: Mapped[str | None] = mapped_column(String)
 
 
 class Device(Base):
@@ -122,6 +128,12 @@ class Device(Base):
     name: Mapped[str] = mapped_column(String, nullable=False)
     status: Mapped[str | None] = mapped_column(String)
     last_seen: Mapped[str | None] = mapped_column(String)
+    api_key_hash: Mapped[str | None] = mapped_column(String)
+    device_type: Mapped[str | None] = mapped_column(String)
+    integration_type: Mapped[str | None] = mapped_column(String)
+    connection_status: Mapped[str | None] = mapped_column(String)
+    health_status: Mapped[str | None] = mapped_column(String)
+    last_error: Mapped[str | None] = mapped_column(Text)
 
 
 class DeviceTelemetry(Base):
@@ -131,6 +143,8 @@ class DeviceTelemetry(Base):
     device_id: Mapped[str] = mapped_column(String, nullable=False)
     payload: Mapped[str] = mapped_column(Text, nullable=False)
     received_at: Mapped[str] = mapped_column(String, nullable=False)
+    incident_id: Mapped[int | None] = mapped_column(ForeignKey("incidents.id", ondelete="SET NULL"))
+    validation_status: Mapped[str | None] = mapped_column(String)
 
 
 class AmbulanceLocation(Base):
@@ -142,6 +156,32 @@ class AmbulanceLocation(Base):
     longitude: Mapped[float | None] = mapped_column(Float)
     accuracy: Mapped[float | None] = mapped_column(Float)
     recorded_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class AmbulanceAssignment(Base):
+    __tablename__ = "ambulance_assignments"
+    __table_args__ = (Index("ix_ambulance_assignment_incident_changed", "incident_id", "changed_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    incident_id: Mapped[int] = mapped_column(ForeignKey("incidents.id", ondelete="CASCADE"), nullable=False)
+    ambulance_id: Mapped[int] = mapped_column(ForeignKey("ambulances.id", ondelete="CASCADE"), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp())
+    changed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reason: Mapped[str | None] = mapped_column(Text)
+
+
+class AmbulanceStatusHistory(Base):
+    __tablename__ = "ambulance_status_history"
+    __table_args__ = (Index("ix_ambulance_status_history_changed", "ambulance_id", "changed_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ambulance_id: Mapped[int] = mapped_column(ForeignKey("ambulances.id", ondelete="CASCADE"), nullable=False)
+    incident_id: Mapped[int | None] = mapped_column(ForeignKey("incidents.id", ondelete="SET NULL"))
+    previous_status: Mapped[str | None] = mapped_column(String(32))
+    new_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp())
+    changed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
 
 
 class HospitalNotification(Base):
@@ -157,6 +197,10 @@ class HospitalNotification(Base):
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime)
     acknowledgement_mode: Mapped[str | None] = mapped_column(String)
     notification_data: Mapped[str | None] = mapped_column(Text)
+    declined_at: Mapped[datetime | None] = mapped_column(DateTime)
+    decline_reason: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class HospitalDiscoveryCache(Base):
@@ -218,6 +262,18 @@ class OrganizationMember(Base):
     organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     member_role: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp())
+
+
+class OrganizationResourceLink(Base):
+    __tablename__ = "organization_resource_links"
+    __table_args__ = (UniqueConstraint("organization_id", "resource_type", "resource_id", name="uq_org_resource_link"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    resource_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp())
 
 

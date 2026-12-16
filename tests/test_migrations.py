@@ -28,6 +28,10 @@ def test_initial_migration_creates_foundation_schema(tmp_path, monkeypatch):
         assert {"users", "roles", "authentication_sessions", "incident_locations", "incident_verifications", "audit_logs"} <= tables
         incident_columns = {column["name"] for column in inspect(engine).get_columns("incidents")}
         assert "updated_at" in incident_columns
+        device_columns = {column["name"] for column in inspect(engine).get_columns("devices")}
+        telemetry_columns = {column["name"] for column in inspect(engine).get_columns("device_telemetry")}
+        assert {"api_key_hash", "connection_status", "health_status", "last_error"} <= device_columns
+        assert {"incident_id", "validation_status"} <= telemetry_columns
         assert roles == [
             "administrator",
             "ambulance_partner",

@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from backend.auth import create_password_hash
-from backend.models import AuditLog, Role, User, UserRole
+from backend.models import Ambulance, AuditLog, Hospital, Organization, OrganizationMember, OrganizationResourceLink, Role, User, UserRole
 from backend.orm import SessionLocal
 
 
@@ -88,3 +88,93 @@ def create_account():
             "role": role.name,
         }
     return jsonify(account=account, message="Account created successfully"), 201
+
+
+@admin_blueprint.post("/partner-links")
+def create_partner_resource_link():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="A JSON partner-link payload is required"), 400
+    email = data.get("email")
+    organization_name = data.get("organization_name")
+    resource_type = data.get("resource_type")
+    resource_id = data.get("resource_id")
+    if not isinstance(email, str) or not isinstance(organization_name, str):
+        return jsonify(error="Email and organization_name are required"), 400
+    if resource_type not in {"hospital", "ambulance"}:
+        return jsonify(error="resource_type must be hospital or ambulance"), 400
+    if isinstance(resource_id, bool):
+        return jsonify(error="resource_id must be a positive integer"), 400
+    try:
+        resource_id = int(resource_id)
+    except (TypeError, ValueError):
+        return jsonify(error="resource_id must be a positive integer"), 400
+    if resource_id < 1:
+        return jsonify(error="resource_id must be a positive integer"), 400
+
+    with SessionLocal.begin() as db:
+        user = db.scalar(select(User).where(func.lower(User.email) == email.strip().lower()))
+        if user is None:
+            return jsonify(error="Partner account not found"), 404
+        role_name = f"{resource_type}_partner"
+        role = db.scalar(select(Role).where(Role.name == role_name))
+        if role is None:
+            return jsonify(error="Partner role is unavailable"), 400
+        if db.scalar(select(UserRole).where(UserRole.user_id == user.id, UserRole.role_id == role.id)) is None:
+            db.add(UserRole(user_id=user.id, role_id=role.id, granted_by=g.current_user["id"]))
+        resource = db.get(Hospital, resource_id) if resource_type == "hospital" else db.get(Ambulance, resource_id)
+        if resource is None:
+            return jsonify(error=f"{resource_type.title()} resource not found"), 404
+        organization = db.scalar(
+            select(Organization).where(
+                func.lower(Organization.name) == organization_name.strip().lower(),
+                Organization.organization_type == resource_type,
+            )
+        )
+        if organization is None:
+            organization = Organization(
+                name=organization_name.strip(),
+                organization_type=resource_type,
+                status="Approved",
+            )
+            db.add(organization)
+            db.flush()
+        if db.scalar(
+            select(OrganizationMember).where(
+                OrganizationMember.organization_id == organization.id,
+                OrganizationMember.user_id == user.id,
+            )
+        ) is None:
+            db.add(
+                OrganizationMember(
+                    organization_id=organization.id,
+                    user_id=user.id,
+                    member_role=role_name,
+                )
+            )
+        existing_link = db.scalar(
+            select(OrganizationResourceLink).where(
+                OrganizationResourceLink.organization_id == organization.id,
+                OrganizationResourceLink.resource_type == resource_type,
+                OrganizationResourceLink.resource_id == resource_id,
+            )
+        )
+        if existing_link is None:
+            db.add(
+                OrganizationResourceLink(
+                    organization_id=organization.id,
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                    is_primary=True,
+                )
+            )
+        db.add(
+            AuditLog(
+                actor_id=g.current_user["id"],
+                action="partner_resource_linked",
+                entity_type="organization",
+                entity_id=str(organization.id),
+                details_json=json.dumps({"email": user.email, "resource_type": resource_type, "resource_id": resource_id}),
+            )
+        )
+    return jsonify(message="Partner account linked to resource", organization_name=organization_name.strip(), resource_type=resource_type, resource_id=resource_id), 201

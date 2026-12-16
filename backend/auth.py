@@ -21,17 +21,19 @@ SESSION_DURATION = timedelta(hours=8)
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 ROLE_RULES = {
+    "auth.logout": {"administrator","dispatcher","responder","hospital_partner","ambulance_partner","analyst"},
     "admin_accounts.account_roles": {"administrator"},
     "admin_accounts.create_account": {"administrator"},
+    "admin_accounts.create_partner_resource_link": {"administrator"},
     "dashboard": {"administrator", "dispatcher", "responder"},
     "v1_incidents": {"administrator", "dispatcher", "responder"},
     "create_incident": {"administrator", "dispatcher", "responder"},
-    "incident_detail": {"administrator", "dispatcher", "responder"},
+    "incident_detail": {"administrator", "dispatcher", "responder", "hospital_partner", "ambulance_partner"},
     "update_incident": {"administrator", "dispatcher", "responder"},
-    "passport": {"administrator", "dispatcher", "responder"},
+    "passport": {"administrator", "dispatcher", "responder", "hospital_partner", "ambulance_partner"},
     "location": {"administrator", "dispatcher", "responder"},
     "verify_location": {"administrator", "dispatcher", "responder"},
-    "timeline": {"administrator", "dispatcher", "responder"},
+    "timeline": {"administrator", "dispatcher", "responder", "hospital_partner", "ambulance_partner"},
     "status": {"administrator", "dispatcher", "responder"},
     "nearby_hospitals": {"administrator", "dispatcher", "responder"},
     "hospital_matches": {"administrator", "dispatcher", "responder"},
@@ -39,21 +41,37 @@ ROLE_RULES = {
     "select_hospital": {"administrator", "dispatcher", "responder"},
     "assign_ambulance": {"administrator", "dispatcher"},
     "nearby_ambulances": {"administrator", "dispatcher"},
-    "ambulance_status": {"administrator", "dispatcher"},
-    "get_ambulance_location": {"administrator", "dispatcher"},
-    "get_ambulance_tracking": {"administrator", "dispatcher"},
-    "prepare_notification": {"administrator", "dispatcher", "responder"},
-    "simulated_acknowledgement": {"administrator", "dispatcher", "responder"},
-    "hospital_ack": {"administrator", "dispatcher", "responder"},
-    "resolve": {"administrator", "dispatcher", "responder"},
+    "ambulance_status": {"administrator", "dispatcher", "ambulance_partner"},
+    "get_ambulance_location": {"administrator", "dispatcher", "ambulance_partner"},
+    "get_ambulance_tracking": {"administrator", "dispatcher", "ambulance_partner"},
+    "prepare_notification": {"administrator", "dispatcher"},
+    "simulated_acknowledgement": {"administrator", "hospital_partner"},
+    "hospital_ack": {"administrator", "hospital_partner"},
+    "resolve": {"administrator", "dispatcher"},
     "hospitals": {"administrator", "dispatcher", "responder", "analyst"},
     "verify_hospital": {"administrator"},
     "ambulances": {"administrator", "dispatcher"},
     "simulate": {"administrator", "responder"},
     "register_device": {"administrator"},
+    "register_partner_ambulance": {"administrator"},
     "devices": {"administrator", "responder"},
     "telemetry": {"administrator", "responder"},
     "analytics": {"administrator", "analyst"},
+    "analytics_report": {"administrator", "analyst"},
+    "device_telemetry_history": {"administrator", "responder", "analyst"},
+    "ambulance_location": {"administrator", "dispatcher"},
+    "partner_ambulance_location": set(),
+    "partner_ambulance_availability": set(),
+    "hospital_partner_dashboard": {"hospital_partner"},
+    "hospital_partner_ack": {"hospital_partner"},
+    "hospital_partner_decline": {"hospital_partner"},
+    "hospital_partner_readiness": {"hospital_partner"},
+    "ambulance_partner_dashboard": {"ambulance_partner"},
+    "ambulance_partner_location": {"ambulance_partner"},
+    "ambulance_partner_availability": {"ambulance_partner"},
+    "ambulance_partner_status": {"ambulance_partner"},
+    "ambulance_partner_accept_assignment": {"ambulance_partner"},
+    "ambulance_partner_reject_assignment": {"ambulance_partner"},
 }
 
 
@@ -119,7 +137,29 @@ def install_auth(app):
     def require_authenticated_api():
         if request.endpoint in {"auth.csrf_token", "auth.login", "auth.current_session", "openapi_document", "health"}:
             return None
-        if request.path.startswith("/api/partners/ambulances/"):
+        if request.endpoint in {"partner_ambulance_location", "partner_ambulance_availability"}:
+            if not request.path.startswith("/api/partners/ambulances/"):
+                return jsonify(error="Authentication required"), 401
+            return None
+        if request.endpoint == "telemetry":
+            identity = _load_auth_context()
+            if identity is not None:
+                g.current_user = identity
+                if not identity["roles"].intersection({"administrator", "responder"}):
+                    return jsonify(error="Your account is not authorized for this operation"), 403
+                if request.method not in SAFE_METHODS and not _csrf_matches(identity["csrf_hash"]):
+                    return jsonify(error="Valid X-CSRF-Token header required"), 403
+            return None
+        if request.endpoint in {"register_partner_ambulance"}:
+            identity = _load_auth_context()
+            if identity is None:
+                session.clear()
+                return jsonify(error="Authentication required"), 401
+            g.current_user = identity
+            if not identity["roles"].intersection({"administrator"}):
+                return jsonify(error="Your account is not authorized for this operation"), 403
+            if request.method not in SAFE_METHODS and not _csrf_matches(identity["csrf_hash"]):
+                return jsonify(error="Valid X-CSRF-Token header required"), 403
             return None
         if not request.path.startswith("/api/"):
             return None
@@ -131,7 +171,9 @@ def install_auth(app):
 
         g.current_user = identity
         allowed_roles = ROLE_RULES.get(request.endpoint)
-        if allowed_roles and not identity["roles"].intersection(allowed_roles):
+        if allowed_roles is None:
+            return jsonify(error="This endpoint is not authorized"), 403
+        if not allowed_roles or not identity["roles"].intersection(allowed_roles):
             return jsonify(error="Your account is not authorized for this operation"), 403
 
         if request.method not in SAFE_METHODS and not _csrf_matches(identity["csrf_hash"]):
