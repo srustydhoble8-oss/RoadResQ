@@ -631,6 +631,7 @@ def timeline(id):
 @app.route("/api/incidents/<int:id>/status",methods=["PATCH"])
 def status(id):
     d=request.get_json(silent=True) or {};allowed={"Pending Verification","Verified","Response Assigned","Resolved"}
+    allowed={"Pending Verification","Verified","Response Assigned","En Route","At Scene","Transporting","At Hospital","Resolved","Cancelled"}
     if d.get("status") not in allowed:return jsonify(error="Invalid incident status"),400
     if d["status"] in {"Pending Verification","Verified"}:
         notes=d.get("notes","")
@@ -647,6 +648,19 @@ def status(id):
     incident_row=c.execute("SELECT status,assigned_ambulance_id FROM incidents WHERE id=?",(id,)).fetchone()
     if not incident_row:c.close();return jsonify(error="Incident not found"),404
     previous_status=incident_row["status"]
+    transitions={
+        "Pending Verification":{"Verified","Cancelled","Pending Verification"},
+        "Verified":{"Response Assigned","Resolved","Cancelled","Verified"},
+        "Response Assigned":{"En Route","At Scene","Transporting","At Hospital","Resolved","Cancelled","Verified","Response Assigned"},
+        "En Route":{"At Scene","Transporting","At Hospital","Resolved","Cancelled"},
+        "At Scene":{"Transporting","At Hospital","Resolved","Cancelled"},
+        "Transporting":{"At Hospital","Resolved","Cancelled"},
+        "At Hospital":{"Resolved","Cancelled"},
+        "Resolved":set(),
+        "Cancelled":set(),
+    }
+    if d["status"] not in transitions.get(previous_status or "Pending Verification",set()):
+        c.close();return jsonify(error=f"Invalid incident transition from {previous_status or 'Pending Verification'} to {d['status']}"),409
     if previous_status=="Resolved" and d["status"]=="Resolved":c.close();return jsonify(error="Incident is already resolved"),409
     r=c.execute("UPDATE incidents SET status=?,updated_at=datetime('now') WHERE id=?",(d["status"],id));c.commit();c.close()
     if r.rowcount==0:return jsonify(error="Incident not found"),404
@@ -851,6 +865,11 @@ def dispatch(id):
             c.rollback();return jsonify(error="Select valid hospital and ambulance"),400
         if ambulance["status"]!="Available" or ambulance["availability_status"] not in {None,"Available"}:
             c.rollback();return jsonify(error="Ambulance is not available"),409
+        conflicting=c.execute("""SELECT id FROM incidents
+                                 WHERE assigned_ambulance_id=? AND id!=? AND status!='Resolved'
+                                 LIMIT 1""",(ambulance_id,id)).fetchone()
+        if conflicting:
+            c.rollback();return jsonify(error="Ambulance is already assigned to another active incident"),409
         previous=c.execute("SELECT assigned_ambulance_id,status FROM incidents WHERE id=?",(id,)).fetchone()
         previous_ambulance_id=previous["assigned_ambulance_id"]
         c.execute("UPDATE incidents SET assigned_hospital_id=?,assigned_ambulance_id=?,status='Response Assigned' WHERE id=?",(hospital_id,ambulance_id,id))
@@ -900,6 +919,11 @@ def assign_ambulance(id):
     if not ambulance:return jsonify(error="Ambulance not found"),404
     if ambulance["status"]!="Available" or ambulance["availability_status"] not in {None,"Available"}:
         c.close();return jsonify(error="Ambulance is not available"),409
+    conflicting=c.execute("""SELECT id FROM incidents
+                             WHERE assigned_ambulance_id=? AND id!=? AND status!='Resolved'
+                             LIMIT 1""",(ambulance_id,id)).fetchone()
+    if conflicting:
+        c.close();return jsonify(error="Ambulance is already assigned to another active incident"),409
     hospital=None
     if hospital_id is not None:
         hospital=c.execute("SELECT id,name FROM hospitals WHERE id=?",(hospital_id,)).fetchone()
@@ -970,7 +994,17 @@ def hospital_partner_dashboard():
         ORDER BY n.id DESC
     """,hospital_ids).fetchall()]
     c.close()
-    return jsonify(hospitals=hospitals,notifications=notifications,simulation_notice="Notifications are local simulation records; no external hospital message was sent.")
+    c_profile=get_connection()
+    organizations=[dict(r) for r in c_profile.execute("""
+        SELECT o.* FROM organizations o
+        JOIN organization_members m ON m.organization_id=o.id
+        WHERE m.user_id=? AND o.organization_type='hospital'
+        ORDER BY o.name
+    """,(g.current_user["id"],)).fetchall()]
+    c_profile.close()
+    return jsonify(profile={"id":g.current_user["id"],"name":g.current_user["display_name"],"email":g.current_user["email"]},
+                   organizations=organizations,hospitals=hospitals,notifications=notifications,
+                   simulation_notice="Notifications are local simulation records; no external hospital message was sent.")
 
 @app.route("/api/v1/partners/hospital/notifications/<int:notification_id>/acknowledge",methods=["POST"])
 def hospital_partner_ack(notification_id):
@@ -1072,7 +1106,16 @@ def ambulance_partner_dashboard():
         ORDER BY id DESC
     """,ambulance_ids).fetchall()]
     c.close()
-    return jsonify(ambulances=ambulances,incidents=incidents,assignments=assignments)
+    c_profile=get_connection()
+    organizations=[dict(r) for r in c_profile.execute("""
+        SELECT o.* FROM organizations o
+        JOIN organization_members m ON m.organization_id=o.id
+        WHERE m.user_id=? AND o.organization_type='ambulance'
+        ORDER BY o.name
+    """,(g.current_user["id"],)).fetchall()]
+    c_profile.close()
+    return jsonify(profile={"id":g.current_user["id"],"name":g.current_user["display_name"],"email":g.current_user["email"]},
+                   organizations=organizations,ambulances=ambulances,incidents=incidents,assignments=assignments)
 
 @app.route("/api/v1/partners/ambulance/<int:ambulance_id>/availability",methods=["PATCH"])
 def ambulance_partner_availability(ambulance_id):
@@ -1124,7 +1167,7 @@ def ambulance_partner_status(ambulance_id):
         return jsonify(error="This ambulance is not linked to your partner account"),403
     d=request.get_json(silent=True) or {}
     status=d.get("status")
-    allowed={"Available","Assigned","En Route","At Scene","Transporting","At Hospital","Offline","Unknown"}
+    allowed={"Available","Assigned","En Route","Arrived at Incident","At Scene","Transporting","At Hospital","Offline","Unknown","Cancelled"}
     if status not in allowed:
         return jsonify(error="Invalid ambulance response status"),400
     c=get_connection()
@@ -1132,18 +1175,99 @@ def ambulance_partner_status(ambulance_id):
     if not ambulance:
         c.close();return jsonify(error="Ambulance not found"),404
     previous=ambulance["status"] or "Unknown"
+    normalized_status="At Scene" if status=="Arrived at Incident" else status
+    allowed_transitions={
+        "Unknown":{"Assigned","Available","Offline","Unknown"},
+        "Available":{"Assigned","En Route","Arrived at Incident","At Scene","Offline","Unknown","Available"},
+        "Assigned":{"En Route","Arrived at Incident","At Scene","Offline","Cancelled"},
+        "En Route":{"Arrived at Incident","At Scene","Offline","Cancelled"},
+        "At Scene":{"Transporting","At Hospital","Offline","Cancelled"},
+        "Transporting":{"At Hospital","Offline","Cancelled"},
+        "At Hospital":{"Available","Offline","Unknown"},
+        "Offline":{"Available","Unknown","Offline"},
+        "Cancelled":{"Available","Offline","Unknown"},
+    }
+    if normalized_status not in allowed_transitions.get(previous,{"Unknown"}):
+        c.close();return jsonify(error=f"Invalid ambulance transition from {previous} to {normalized_status}"),409
     incident=c.execute("SELECT assigned_ambulance_id,assigned_hospital_id,id FROM incidents WHERE assigned_ambulance_id=? ORDER BY id DESC LIMIT 1",(ambulance_id,)).fetchone()
     incident_id=incident["id"] if incident else None
     now=datetime.now(timezone.utc).replace(tzinfo=None)
-    c.execute("UPDATE ambulances SET status=?,last_update=? WHERE id=?",(status,now,ambulance_id))
+    c.execute("UPDATE ambulances SET status=?,last_update=? WHERE id=?",(normalized_status,now,ambulance_id))
     c.execute("""INSERT INTO ambulance_status_history(ambulance_id,incident_id,previous_status,new_status,changed_at,changed_by)
-                 VALUES(?,?,?,?,?,?)""",(ambulance_id,incident_id,previous,status,now,g.current_user["id"]))
+                 VALUES(?,?,?,?,?,?)""",(ambulance_id,incident_id,previous,normalized_status,now,g.current_user["id"]))
     c.commit();c.close()
     if incident_id:
+        incident_status={"At Scene":"Response Assigned","Transporting":"Transporting","At Hospital":"At Hospital","Cancelled":"Verified","Available":"Resolved"}.get(normalized_status)
         with SessionLocal.begin() as db:
-            append_workflow_event(db,incident_id,f"Ambulance response status changed to {status}",
-                                  "Ambulance partner",g.current_user["id"],previous,status,"ambulance",ambulance_id)
-    return jsonify(message="Response status updated",status=status)
+            append_workflow_event(db,incident_id,f"Ambulance response status changed to {normalized_status}",
+                                  "Ambulance partner",g.current_user["id"],previous,normalized_status,"ambulance",ambulance_id)
+            if incident_status and incident_status!="Resolved":
+                incident=db.get(Incident,incident_id)
+                if incident:
+                    incident.status=incident_status
+                    incident.updated_at=now
+    return jsonify(message="Response status updated",status=normalized_status)
+
+@app.route("/api/v1/partners/ambulance/<int:ambulance_id>/assignments/<int:incident_id>/accept",methods=["POST"])
+def ambulance_partner_accept_assignment(ambulance_id, incident_id):
+    if ambulance_id not in set(organization_resource_ids("ambulance")):
+        return jsonify(error="This ambulance is not linked to your partner account"),403
+    c=get_connection()
+    incident=c.execute("SELECT id,status,assigned_ambulance_id FROM incidents WHERE id=?",(incident_id,)).fetchone()
+    if not incident:
+        c.close();return jsonify(error="Incident not found"),404
+    if incident["assigned_ambulance_id"]!=ambulance_id:
+        c.close();return jsonify(error="This ambulance is not assigned to the incident"),409
+    assignment=c.execute("""
+        SELECT status FROM ambulance_assignments
+        WHERE incident_id=? AND ambulance_id=? AND status IN ('Assigned','Accepted','Rejected','Cancelled')
+        ORDER BY id DESC LIMIT 1
+    """,(incident_id,ambulance_id)).fetchone()
+    if not assignment or assignment["status"]!="Assigned":
+        c.close();return jsonify(error="Assignment is not pending acceptance"),409
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
+    c.execute("""INSERT INTO ambulance_assignments(incident_id,ambulance_id,status,changed_at,changed_by,reason)
+                 VALUES(?,?,?,?,?,?)""",(incident_id,ambulance_id,"Accepted",now,g.current_user["id"],"Assignment accepted"))
+    c.execute("UPDATE incidents SET status='Response Assigned',updated_at=? WHERE id=?",(now,incident_id))
+    c.execute("UPDATE ambulances SET status='Assigned',availability_status='Unavailable',availability_updated_at=? WHERE id=?",(now.isoformat(),ambulance_id))
+    c.commit();c.close()
+    with SessionLocal.begin() as db:
+        append_workflow_event(db,incident_id,"Ambulance assignment accepted","Ambulance partner",
+                              g.current_user["id"],"Assigned","Accepted","ambulance",ambulance_id)
+    return jsonify(message="Assignment accepted",assignment_status="Accepted")
+
+@app.route("/api/v1/partners/ambulance/<int:ambulance_id>/assignments/<int:incident_id>/reject",methods=["POST"])
+def ambulance_partner_reject_assignment(ambulance_id, incident_id):
+    if ambulance_id not in set(organization_resource_ids("ambulance")):
+        return jsonify(error="This ambulance is not linked to your partner account"),403
+    d=request.get_json(silent=True) or {}
+    reason=d.get("reason")
+    if not isinstance(reason,str) or not reason.strip():
+        return jsonify(error="A rejection reason is required"),400
+    reason=reason.strip()
+    c=get_connection()
+    incident=c.execute("SELECT id,status,assigned_ambulance_id FROM incidents WHERE id=?",(incident_id,)).fetchone()
+    if not incident:
+        c.close();return jsonify(error="Incident not found"),404
+    if incident["assigned_ambulance_id"]!=ambulance_id:
+        c.close();return jsonify(error="This ambulance is not assigned to the incident"),409
+    assignment=c.execute("""
+        SELECT status FROM ambulance_assignments
+        WHERE incident_id=? AND ambulance_id=? AND status IN ('Assigned','Accepted','Rejected','Cancelled')
+        ORDER BY id DESC LIMIT 1
+    """,(incident_id,ambulance_id)).fetchone()
+    if not assignment or assignment["status"]!="Assigned":
+        c.close();return jsonify(error="Assignment is not pending rejection"),409
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
+    c.execute("""INSERT INTO ambulance_assignments(incident_id,ambulance_id,status,changed_at,changed_by,reason)
+                 VALUES(?,?,?,?,?,?)""",(incident_id,ambulance_id,"Rejected",now,g.current_user["id"],reason))
+    c.execute("UPDATE incidents SET assigned_ambulance_id=NULL,status='Verified',updated_at=? WHERE id=?",(now,incident_id))
+    c.execute("UPDATE ambulances SET status='Available',availability_status='Available',availability_updated_at=? WHERE id=?",(now.isoformat(),ambulance_id))
+    c.commit();c.close()
+    with SessionLocal.begin() as db:
+        append_workflow_event(db,incident_id,"Ambulance assignment rejected","Ambulance partner",
+                              g.current_user["id"],"Assigned","Rejected","ambulance",ambulance_id)
+    return jsonify(message="Assignment rejected",assignment_status="Rejected",reason=reason)
 
 @app.route("/api/partners/ambulances/register",methods=["POST"])
 def register_partner_ambulance():
@@ -1410,33 +1534,111 @@ def register_device():
     return jsonify(message="Device registered",device_id=device,device_key=raw_key,classification="Hardware" if d.get("integration_type")!="simulation" else "Software simulation"),201
 @app.route("/api/devices")
 def devices():
-    c=get_connection();r=[dict(x) for x in c.execute("SELECT * FROM devices").fetchall()];c.close();return jsonify(r)
+    c=get_connection();r=[dict(x) for x in c.execute("SELECT * FROM devices").fetchall()]
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
+    for device in r:
+        last_seen=device.get("last_seen")
+        stale=True
+        if last_seen and last_seen!="Never seen":
+            try:
+                seen=datetime.fromisoformat(str(last_seen).replace("Z",""))
+                if seen.tzinfo is not None:seen=seen.replace(tzinfo=None)
+                stale=now-seen>timedelta(minutes=15)
+            except (TypeError,ValueError):stale=True
+        device["connection_status"]="Stale" if stale else "Online"
+        device["health_status"]=device.get("health_status") or ("No telemetry" if last_seen=="Never seen" else "Unknown")
+        device["last_error"]=device.get("last_error")
+    c.close();return jsonify(r)
 @app.route("/api/devices/telemetry",methods=["POST"])
 def telemetry():
-    d=request.get_json(silent=True) or {};device=str(d.get("device_id","")).strip()
+    d=request.get_json(silent=True)
+    if not isinstance(d,dict):return jsonify(error="A JSON telemetry object is required"),400
+    device=str(d.get("device_id","")).strip()
     if not device:return jsonify(error="device_id is required"),400
     raw_key=request.headers.get("X-Device-Key","")
     identity=getattr(g,"current_user",None)
     session_authorized=bool(identity and identity["roles"].intersection({"administrator","responder"}))
     c=get_connection()
-    registered=c.execute("SELECT device_id FROM devices WHERE device_id=?",(device,)).fetchone()
+    registered=c.execute("SELECT device_id,api_key_hash FROM devices WHERE device_id=?",(device,)).fetchone()
     if not registered:c.close();return jsonify(error="Device is not registered"),404
     if not session_authorized:
-        registered_full=c.execute("SELECT api_key_hash FROM devices WHERE device_id=?",(device,)).fetchone()
         key_hash=hashlib.sha256(raw_key.encode("utf-8")).hexdigest() if raw_key else ""
-        if not registered_full["api_key_hash"] or not hmac.compare_digest(registered_full["api_key_hash"],key_hash):
+        if not registered["api_key_hash"] or not hmac.compare_digest(registered["api_key_hash"],key_hash):
             c.close();return jsonify(error="Valid X-Device-Key credential required"),401
+    numeric_ranges={
+        "latitude":(-90,90),"longitude":(-180,180),"gps_accuracy":(0,100000),
+        "accelerometer_x":(-1000,1000),"accelerometer_y":(-1000,1000),"accelerometer_z":(-1000,1000),
+        "gyroscope_x":(-1000,1000),"gyroscope_y":(-1000,1000),"gyroscope_z":(-1000,1000),
+        "speed_change":(-500,500),
+    }
+    for field,(minimum,maximum) in numeric_ranges.items():
+        if field in d:
+            value=d[field]
+            if isinstance(value,bool):return jsonify(error=f"{field} must be numeric"),400
+            try:value=float(value)
+            except (TypeError,ValueError):return jsonify(error=f"{field} must be numeric"),400
+            if not math.isfinite(value) or value<minimum or value>maximum:
+                return jsonify(error=f"{field} must be between {minimum} and {maximum}"),400
+    incident_id=d.get("incident_id")
+    if incident_id is not None:
+        if isinstance(incident_id,bool):
+            c.close();return jsonify(error="incident_id must be a positive integer"),400
+        try:incident_id=int(incident_id)
+        except (TypeError,ValueError):
+            c.close();return jsonify(error="incident_id must be a positive integer"),400
+        if incident_id<1 or not c.execute("SELECT id FROM incidents WHERE id=?",(incident_id,)).fetchone():
+            c.close();return jsonify(error="Referenced incident not found"),404
+    if d.get("error"):
+        error_text=str(d["error"]).strip()[:500]
+        c.execute("UPDATE devices SET last_error=? WHERE device_id=?",(error_text,device))
+    else:
+        c.execute("UPDATE devices SET last_error=NULL WHERE device_id=?",(device,))
     payload=dict(d)
     payload["verified_accident"]=bool(d.get("verified_accident") is True)
     payload["detection_classification"]="Unverified detection" if d.get("verified_accident") is not True else "Human-confirmed accident"
-    c.execute("INSERT INTO device_telemetry(device_id,payload,received_at) VALUES(?,?,datetime('now'))",(device,json.dumps(payload)))
-    c.execute("UPDATE devices SET status='Connected',last_seen=datetime('now') WHERE device_id=?",(device,))
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
+    validation_status="Human-confirmed" if d.get("verified_accident") is True else "Unverified"
+    c.execute("INSERT INTO device_telemetry(device_id,payload,received_at,incident_id,validation_status) VALUES(?,?,?,?,?)",(device,json.dumps(payload),now,incident_id,validation_status))
+    c.execute("UPDATE devices SET status='Connected',connection_status='Online',health_status='Receiving telemetry',last_seen=? WHERE device_id=?",(now,device))
     c.commit();c.close();return jsonify(message="Telemetry received"),202
+
+@app.route("/api/v1/devices/<device_id>/telemetry")
+@app.route("/api/devices/<device_id>/telemetry")
+def device_telemetry_history(device_id):
+    c=get_connection()
+    device=c.execute("SELECT * FROM devices WHERE device_id=?",(device_id,)).fetchone()
+    if not device:
+        c.close();return jsonify(error="Device not found"),404
+    rows=[dict(r) for r in c.execute("""
+        SELECT id,device_id,payload,received_at,incident_id,validation_status
+        FROM device_telemetry WHERE device_id=? ORDER BY id DESC LIMIT 100
+    """,(device_id,)).fetchall()]
+    c.close()
+    for row in rows:
+        try:row["payload"]=json.loads(row["payload"])
+        except (TypeError,ValueError):row["payload"]={}
+    return jsonify(device=dict(device),telemetry=rows)
 
 @app.route("/api/analytics/overview")
 def analytics():
     data=dashboard().get_json()
     incidents=data["incidents"];metrics=data["metrics"]
+    date_from=request.args.get("date_from","").strip()
+    date_to=request.args.get("date_to","").strip()
+    road_filter=request.args.get("road","").strip().lower()
+    if date_from:
+        try:datetime.strptime(date_from,"%Y-%m-%d")
+        except ValueError:return jsonify(error="date_from must use YYYY-MM-DD"),400
+    if date_to:
+        try:datetime.strptime(date_to,"%Y-%m-%d")
+        except ValueError:return jsonify(error="date_to must use YYYY-MM-DD"),400
+    if date_from or date_to or road_filter:
+        incidents=[
+            incident for incident in incidents
+            if (not date_from or str(incident.get("created_at") or "")[:10]>=date_from)
+            and (not date_to or str(incident.get("created_at") or "")[:10]<=date_to)
+            and (not road_filter or road_filter in str(incident.get("road_name") or "").lower())
+        ]
     statuses={}
     for incident in incidents:statuses[incident["status"]]=statuses.get(incident["status"],0)+1
     by_road={}
@@ -1489,12 +1691,27 @@ def analytics():
 @app.route("/api/v1/analytics/report.csv")
 @app.route("/api/analytics/report.csv")
 def analytics_report():
+    date_from=request.args.get("date_from","").strip()
+    date_to=request.args.get("date_to","").strip()
+    road_filter=request.args.get("road","").strip().lower()
+    conditions=[];args=[]
+    if date_from:
+        conditions.append("substr(created_at,1,10)>=?")
+        args.append(date_from)
+    if date_to:
+        conditions.append("substr(created_at,1,10)<=?")
+        args.append(date_to)
+    if road_filter:
+        conditions.append("lower(COALESCE(road_name,'')) LIKE ?")
+        args.append(f"%{road_filter}%")
+    where=f" WHERE {' AND '.join(conditions)}" if conditions else ""
     c=get_connection()
     rows=[dict(r) for r in c.execute("""
         SELECT id,created_at,status,road_name,direction,latitude,longitude,
                location_source,location_verified,source
-        FROM incidents ORDER BY id
-    """).fetchall()]
+        FROM incidents"""+where+"""
+        ORDER BY id
+    """,args).fetchall()]
     c.close()
     output=io.StringIO()
     writer=csv.DictWriter(output,fieldnames=["id","created_at","status","road_name","direction","latitude","longitude","location_source","location_verified","source"])

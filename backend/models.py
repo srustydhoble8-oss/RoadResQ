@@ -131,6 +131,9 @@ class Device(Base):
     api_key_hash: Mapped[str | None] = mapped_column(String)
     device_type: Mapped[str | None] = mapped_column(String)
     integration_type: Mapped[str | None] = mapped_column(String)
+    connection_status: Mapped[str | None] = mapped_column(String)
+    health_status: Mapped[str | None] = mapped_column(String)
+    last_error: Mapped[str | None] = mapped_column(Text)
 
 
 class DeviceTelemetry(Base):
@@ -140,6 +143,8 @@ class DeviceTelemetry(Base):
     device_id: Mapped[str] = mapped_column(String, nullable=False)
     payload: Mapped[str] = mapped_column(Text, nullable=False)
     received_at: Mapped[str] = mapped_column(String, nullable=False)
+    incident_id: Mapped[int | None] = mapped_column(ForeignKey("incidents.id", ondelete="SET NULL"))
+    validation_status: Mapped[str | None] = mapped_column(String)
 
 
 class AmbulanceLocation(Base):

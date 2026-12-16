@@ -12,7 +12,7 @@ PARTNER_CHECK = textwrap.dedent(
     """
     from backend.app import app
     from backend.create_admin import create_administrator
-    from backend.models import Hospital, Ambulance, Incident, Organization, OrganizationMember, OrganizationResourceLink, Role, User, UserRole
+    from backend.models import Hospital, Ambulance, AmbulanceAssignment, Incident, Organization, OrganizationMember, OrganizationResourceLink, Role, User, UserRole
     from backend.orm import SessionLocal
     from backend.auth import create_password_hash
 
@@ -30,7 +30,9 @@ PARTNER_CHECK = textwrap.dedent(
         ambulance = Ambulance(code="PARTNER-AMB-1", type="Test", location="Test", latitude=21.1, longitude=79.1, eta_to_scene=5, status="Available", availability_status="Available", provider="TEST ONLY", partner_id="PARTNER-1", connection_status="Connected")
         other_ambulance = Ambulance(code="PARTNER-AMB-2", type="Test", location="Test", latitude=21.2, longitude=79.2, eta_to_scene=5, status="Available", availability_status="Available", provider="TEST ONLY", partner_id="PARTNER-2", connection_status="Connected")
         incident = Incident(user_name="TEST", description="partner workflow test", road_name="TEST ROAD", direction="Unknown", carriageway="Unknown", landmark="Test", latitude=21.1, longitude=79.1, status="Pending Verification", source="TEST ONLY")
-        db.add_all([hospital, ambulance, other_ambulance, incident])
+        accept_incident = Incident(user_name="TEST", description="assignment acceptance test", road_name="TEST ROAD", direction="Unknown", carriageway="Unknown", landmark="Test", latitude=21.1, longitude=79.1, status="Response Assigned", assigned_ambulance_id=None, source="TEST ONLY")
+        reject_incident = Incident(user_name="TEST", description="assignment rejection test", road_name="TEST ROAD", direction="Unknown", carriageway="Unknown", landmark="Test", latitude=21.1, longitude=79.1, status="Response Assigned", assigned_ambulance_id=None, source="TEST ONLY")
+        db.add_all([hospital, ambulance, other_ambulance, incident, accept_incident, reject_incident])
         db.flush()
         hospital_org = Organization(name="TEST Hospital Org", organization_type="hospital", status="Approved")
         ambulance_org = Organization(name="TEST Ambulance Org", organization_type="ambulance", status="Approved")
@@ -42,8 +44,12 @@ PARTNER_CHECK = textwrap.dedent(
             OrganizationResourceLink(organization_id=hospital_org.id, resource_type="hospital", resource_id=hospital.id),
             OrganizationResourceLink(organization_id=ambulance_org.id, resource_type="ambulance", resource_id=ambulance.id),
         ])
+        accept_incident.assigned_ambulance_id = ambulance.id
+        ambulance.status = "Assigned"
+        ambulance.availability_status = "Unavailable"
+        db.add(AmbulanceAssignment(incident_id=accept_incident.id, ambulance_id=ambulance.id, status="Assigned", reason="TEST assignment"))
         db.commit()
-        ids = (hospital.id, ambulance.id, other_ambulance.id, incident.id)
+        ids = (hospital.id, ambulance.id, other_ambulance.id, incident.id, accept_incident.id, reject_incident.id)
 
     client = app.test_client()
     csrf = client.get("/api/v1/auth/csrf").get_json()["csrf_token"]
@@ -65,6 +71,18 @@ PARTNER_CHECK = textwrap.dedent(
     assert ambulance_client.post(f"/api/v1/partners/ambulance/{other}/location", json={"latitude":21.11,"longitude":79.11}, headers={"X-CSRF-Token":csrf}).status_code == 403
     assert ambulance_client.patch(f"/api/v1/partners/ambulance/{own}/availability", json={"availability_status":"Available"}, headers={"X-CSRF-Token":csrf}).status_code == 200
     assert ambulance_client.patch(f"/api/v1/partners/ambulance/{own}/status", json={"status":"En Route"}, headers={"X-CSRF-Token":csrf}).status_code == 200
+    accept_id = ids[4]
+    reject_id = ids[5]
+    assert ambulance_client.post(f"/api/v1/partners/ambulance/{own}/assignments/{accept_id}/accept", json={}, headers={"X-CSRF-Token":csrf}).status_code == 200
+    with SessionLocal.begin() as db:
+        reject_incident = db.get(Incident, reject_id)
+        reject_incident.assigned_ambulance_id = own
+        db.add(AmbulanceAssignment(incident_id=reject_id, ambulance_id=own, status="Assigned", reason="TEST rejection assignment"))
+    assert ambulance_client.post(
+        f"/api/v1/partners/ambulance/{own}/assignments/{reject_id}/reject",
+        json={"reason":"Vehicle unavailable"},
+        headers={"X-CSRF-Token":csrf},
+    ).status_code == 200
     """
 )
 

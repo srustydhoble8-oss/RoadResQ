@@ -154,3 +154,106 @@ The dashboard API requires an authenticated session, so an anonymous request to
 The Rescue Passport verification, coordinate validation, history and
 serialization regression tests use isolated temporary SQLite databases. Tests
 do not update `backend/roadresq.db`.
+
+## Final workflow and partner dashboards
+
+Hospital and ambulance partner accounts are linked to persisted organizations
+and resources by an administrator. Administrators can create these links with:
+
+```text
+POST /api/v1/admin/partner-links
+{
+  "email": "partner@example.test",
+  "organization_name": "Example Partner Organization",
+  "resource_type": "hospital",
+  "resource_id": 1
+}
+```
+
+Use `resource_type` as `hospital` or `ambulance`. The partner dashboard APIs are:
+
+```text
+GET  /api/v1/partners/hospital/dashboard
+POST /api/v1/partners/hospital/notifications/<notification_id>/acknowledge
+POST /api/v1/partners/hospital/notifications/<notification_id>/decline
+PATCH /api/v1/partners/hospital/notifications/<notification_id>/readiness
+
+GET  /api/v1/partners/ambulance/dashboard
+PATCH /api/v1/partners/ambulance/<ambulance_id>/availability
+POST /api/v1/partners/ambulance/<ambulance_id>/location
+PATCH /api/v1/partners/ambulance/<ambulance_id>/status
+POST /api/v1/partners/ambulance/<ambulance_id>/assignments/<incident_id>/accept
+POST /api/v1/partners/ambulance/<ambulance_id>/assignments/<incident_id>/reject
+```
+
+Partner dashboard write requests require a session and valid `X-CSRF-Token`.
+Hospital notifications are local simulation records unless a real external
+integration is separately configured and authenticated.
+
+## Ambulance workflow
+
+The implemented lifecycle includes incident assignment, assignment acceptance
+or rejection, En Route, Arrived at/At Scene, Transporting, At Hospital,
+cancellation and completion. Invalid status transitions, unavailable ambulances,
+missing records and conflicting active assignments are rejected. Assignment
+status and related incident events are preserved in the database.
+
+## Device and ESP32 preparation
+
+Only an administrator can register a device through
+`POST /api/devices/register`. The response contains a one-time `device_key`.
+The key must be stored by the device operator or firmware provisioning process;
+it must not be committed to source code or embedded in frontend JavaScript.
+
+Telemetry APIs:
+
+```text
+POST /api/devices/telemetry
+X-Device-Key: <device-specific-key>
+
+POST /api/v1/devices/telemetry
+X-Device-Key: <device-specific-key>
+
+GET /api/v1/devices/<device_id>/telemetry
+GET /api/devices/<device_id>/telemetry
+```
+
+Telemetry must include `device_id`. Optional validated fields include
+`latitude`, `longitude`, `gps_accuracy`, accelerometer and gyroscope axes,
+`speed_change`, `incident_id`, `error`, and `verified_accident`.
+Coordinates and numeric fields are range checked. A value of
+`verified_accident: true` only records human-confirmed classification; the
+backend does not automatically dispatch or call emergency services.
+
+The illustrative software crash simulator remains simulation-only.
+An ESP32 is not considered connected until it registers, authenticates with its
+device key, and successfully submits a telemetry record.
+
+## Environment variables
+
+```text
+ROADRESQ_DB_PATH          SQLite database path
+ROADRESQ_DATABASE_URL     SQLAlchemy database URL for migrations
+ROADRESQ_AUTO_MIGRATE     Set 0 to disable automatic startup migration
+FLASK_SECRET_KEY          Production session secret
+ROADRESQ_ENV              development or production
+SESSION_COOKIE_SECURE     Set 1 or true for HTTPS deployments
+RATELIMIT_STORAGE_URI     Shared Redis URI for production rate limiting
+```
+
+The live runtime remains SQLite. PostgreSQL is not claimed until all live
+request handlers are tested against it.
+
+## Analytics filters and CSV
+
+The analyst overview accepts optional `date_from`, `date_to`, and `road`
+query parameters. Incident CSV export supports the same filters:
+
+```text
+GET /api/v1/analytics/overview?date_from=2026-01-01&date_to=2026-12-31&road=NH
+GET /api/v1/analytics/report.csv?date_from=2026-01-01&road=NH
+```
+
+Analytics are database observations only. The response includes
+`predictive_claim: false` and must not be interpreted as predictive accident
+detection.

@@ -21,6 +21,7 @@ SESSION_DURATION = timedelta(hours=8)
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 ROLE_RULES = {
+    "auth.logout": {"administrator","dispatcher","responder","hospital_partner","ambulance_partner","analyst"},
     "admin_accounts.account_roles": {"administrator"},
     "admin_accounts.create_account": {"administrator"},
     "admin_accounts.create_partner_resource_link": {"administrator"},
@@ -57,6 +58,8 @@ ROLE_RULES = {
     "telemetry": {"administrator", "responder"},
     "analytics": {"administrator", "analyst"},
     "analytics_report": {"administrator", "analyst"},
+    "device_telemetry_history": {"administrator", "responder", "analyst"},
+    "ambulance_location": {"administrator", "dispatcher"},
     "partner_ambulance_location": set(),
     "partner_ambulance_availability": set(),
     "hospital_partner_dashboard": {"hospital_partner"},
@@ -67,6 +70,8 @@ ROLE_RULES = {
     "ambulance_partner_location": {"ambulance_partner"},
     "ambulance_partner_availability": {"ambulance_partner"},
     "ambulance_partner_status": {"ambulance_partner"},
+    "ambulance_partner_accept_assignment": {"ambulance_partner"},
+    "ambulance_partner_reject_assignment": {"ambulance_partner"},
 }
 
 
@@ -166,7 +171,9 @@ def install_auth(app):
 
         g.current_user = identity
         allowed_roles = ROLE_RULES.get(request.endpoint)
-        if allowed_roles and not identity["roles"].intersection(allowed_roles):
+        if allowed_roles is None:
+            return jsonify(error="This endpoint is not authorized"), 403
+        if not allowed_roles or not identity["roles"].intersection(allowed_roles):
             return jsonify(error="Your account is not authorized for this operation"), 403
 
         if request.method not in SAFE_METHODS and not _csrf_matches(identity["csrf_hash"]):
